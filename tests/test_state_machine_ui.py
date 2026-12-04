@@ -51,7 +51,7 @@ def test_restored_timer_resumes_and_resets(monkeypatch):
     window._update_visit_btn = Mock()
     window.map_thumbnail = Mock()
     clock = Mock(return_value=100.0)
-    monkeypatch.setattr("src.ui.main_window.time.time", clock)
+    monkeypatch.setattr("src.ui.main_window.time.monotonic", clock)
 
     window._restore_timer_state()
     assert window.timer_state is RunTimerState.PAUSED

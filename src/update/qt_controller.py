@@ -148,9 +148,9 @@ class UpdateController(QObject):
             UpdateDownloadState.DOWNLOADING, UpdateDownloadState.CANCELLING,
         )
 
-    def check(self, manual: bool) -> None:
+    def check(self, manual: bool) -> bool:
         if self.checking:
-            return
+            return False
         check_id = object()
         self._active_check = check_id, manual
         self._check_sm.transition(UpdateCheckState.CHECKING)
@@ -169,6 +169,7 @@ class UpdateController(QObject):
             self._thread_factory(work).start()
         except Exception as exc:
             self._finish_check(check_id, None, str(exc))
+        return True
 
     @Slot()
     def _expire_check(self):
@@ -190,9 +191,9 @@ class UpdateController(QObject):
         else:
             self.check_failed.emit(error, manual)
 
-    def download(self, release: ReleaseInfo) -> None:
+    def download(self, release: ReleaseInfo) -> bool:
         if self._downloading:
-            return
+            return False
         cached = self._ready_download
         if cached is not None and cached.release != release:
             self.discard_download()
@@ -249,6 +250,7 @@ class UpdateController(QObject):
             self._thread_factory(work).start()
         except Exception as exc:
             self._finish_download(None, exc)
+        return True
 
     @Slot(object, object)
     def _finish_download(self, ready, error):

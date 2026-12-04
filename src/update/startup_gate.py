@@ -12,9 +12,18 @@ from src.ui.update_dialogs import (
     UpdateProgressDialog,
     show_update_message,
 )
-from src.update.qt_controller import UpdateController
+from src.update.qt_controller import CHECK_TIMEOUT_MS, UpdateController
 from src.update.release_client import ReleaseInfo, get_test_release_tag, is_auto_update_supported
 from src.utils.config_manager import ConfigManager
+
+DOWNLOAD_INACTIVITY_TIMEOUT_MS = 60_000
+
+
+def _disconnect(signal, slot) -> None:
+    try:
+        signal.disconnect(slot)
+    except (RuntimeError, TypeError):
+        pass
 
 
 UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000
@@ -49,11 +58,14 @@ def _run_update_gate(
     config: dict, parent=None, manual: bool = False, *, controller=None,
 ) -> bool:
     """更新確認を完了し、通常起動を続ける場合はTrueを返す。"""
+    join_running_check = controller is not None
     if controller is None:
         controller = UpdateController(parent)
     notified_version = config.get("notified_update_version")
     check_loop = QEventLoop()
     result = None
+    check_watchdog = QTimer()
+    check_watchdog.setSingleShot(True)
 
     def on_finished(release, _manual):
         nonlocal result
@@ -65,15 +77,23 @@ def _run_update_gate(
         result = None, message
         check_loop.quit()
 
+    def on_check_timeout():
+        on_failed("更新確認がタイムアウトしました。", manual)
+
     controller.check_finished.connect(on_finished)
     controller.check_failed.connect(on_failed)
+    check_watchdog.timeout.connect(on_check_timeout)
     try:
-        controller.check(manual)
+        if not (join_running_check and controller.checking):
+            if controller.check(manual) is False:
+                on_failed("別の更新確認処理が実行中です。", manual)
         if result is None:
+            check_watchdog.start(CHECK_TIMEOUT_MS)
             check_loop.exec()
     finally:
-        controller.check_finished.disconnect(on_finished)
-        controller.check_failed.disconnect(on_failed)
+        check_watchdog.stop()
+        _disconnect(controller.check_finished, on_finished)
+        _disconnect(controller.check_failed, on_failed)
 
     if result is None:
         return True
@@ -117,48 +137,80 @@ def offer_update(release: ReleaseInfo, parent, controller: UpdateController) -> 
     progress.cancel_requested.connect(controller.cancel_download)
     download_loop = QEventLoop()
     download_result = {"archive": None, "error": None, "cancelled": False}
+    download_active = True
+    download_watchdog = QTimer()
+    download_watchdog.setSingleShot(True)
 
     def on_progress(done, total):
+        if not download_active:
+            return
         progress.set_progress(done, total)
+        download_watchdog.start(DOWNLOAD_INACTIVITY_TIMEOUT_MS)
 
     def on_ready(archive, _release):
+        if not download_active:
+            return
         download_result["archive"] = archive
         download_loop.quit()
 
     def on_download_failed(message):
+        if not download_active:
+            return
         download_result["error"] = message
         download_loop.quit()
 
     def on_cancelled():
-        download_result["cancelled"] = True
+        if not download_active:
+            return
+        if download_result["error"] is None:
+            download_result["cancelled"] = True
         download_loop.quit()
+
+    def on_download_timeout():
+        if not download_active:
+            return
+        download_result["error"] = (
+            "ダウンロードが一定時間進まなかったため中止しました。"
+        )
+        download_loop.quit()
+        controller.cancel_download()
+
+    def start_download():
+        if not controller.download(release):
+            download_result["error"] = "別のダウンロード処理が実行中です。"
+            download_loop.quit()
+            return
+        download_watchdog.start(DOWNLOAD_INACTIVITY_TIMEOUT_MS)
 
     controller.download_progress.connect(on_progress)
     controller.download_ready.connect(on_ready)
     controller.download_failed.connect(on_download_failed)
     controller.download_cancelled.connect(on_cancelled)
+    download_watchdog.timeout.connect(on_download_timeout)
     try:
         progress.show()
-        QTimer.singleShot(0, lambda: controller.download(release))
+        QTimer.singleShot(0, start_download)
         download_loop.exec()
     finally:
-        controller.download_progress.disconnect(on_progress)
-        controller.download_ready.disconnect(on_ready)
-        controller.download_failed.disconnect(on_download_failed)
-        controller.download_cancelled.disconnect(on_cancelled)
+        download_active = False
+        download_watchdog.stop()
+        _disconnect(controller.download_progress, on_progress)
+        _disconnect(controller.download_ready, on_ready)
+        _disconnect(controller.download_failed, on_download_failed)
+        _disconnect(controller.download_cancelled, on_cancelled)
+        _disconnect(progress.cancel_requested, controller.cancel_download)
         progress.close()
 
     if download_result["cancelled"]:
         return True
-    if download_result["error"] is not None:
+    if download_result["error"] or download_result["archive"] is None:
+        error = download_result["error"] or "更新ファイルを取得できませんでした。"
         show_update_message(
             parent,
             QMessageBox.Warning,
             "アップデート",
-            f"更新をダウンロードできませんでした。\n{download_result['error']}",
+            f"更新をダウンロードできませんでした。\n{error}",
         )
-        return True
-    if download_result["archive"] is None:
         return True
 
     answer = show_update_message(

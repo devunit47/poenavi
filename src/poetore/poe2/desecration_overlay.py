@@ -975,12 +975,11 @@ class DesecrationTierController(QObject):
     ):
         if self.state is DesecrationScanState.AWAITING_CATEGORY:
             self._sm.transition(DesecrationScanState.DISPLAYING)
-        config = self._regions_getter() or {}
         self._overlay.show_tiers(
             client_rect, capture_rect, (capture_rect.width(), capture_rect.height()), bands, tiers,
             statuses=statuses, range_labels=range_labels,
             affix_options=affix_options,
-            show_ranges=bool(config.get("show_tier_ranges", True)),
+            show_ranges=True,
         )
         self._monitor_misses = 0
         self._monitor.start()

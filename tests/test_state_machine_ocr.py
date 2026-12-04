@@ -240,12 +240,12 @@ def test_expedition_stays_capturing_until_third_frame_and_ignores_late_failure(q
         assert not controller.request_scan()
         controller.hide()
         assert controller.running
-        controller._capture_frame()
+        controller._capture_frame(controller._scan_generation)
         assert controller.state is ExpeditionScanState.CAPTURING
-        controller._capture_frame()
+        controller._capture_frame(controller._scan_generation)
         assert controller.state is ExpeditionScanState.PROCESSING
         assert gate.owner == "expedition"
-        controller._capture_frame()
+        controller._capture_frame(controller._scan_generation)
         assert controller._grab_game.call_count == 3
 
         generation = controller._scan_generation

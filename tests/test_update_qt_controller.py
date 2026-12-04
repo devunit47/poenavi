@@ -12,7 +12,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication
 
-from src.update.qt_controller import UpdateController
+from src.update.qt_controller import UpdateCheckState, UpdateController
 from src.update.release_client import ReleaseInfo
 
 
@@ -75,9 +75,16 @@ def test_check_emits_release_and_manual_flag(monkeypatch):
         lambda _version: release,
     )
 
-    controller.check(True)
+    assert controller.check(True) is True
 
     assert received == [(release, True)]
+
+
+def test_check_reports_busy_without_starting_another_worker():
+    controller = UpdateController(thread_factory=ImmediateThread)
+    controller._check_sm.transition(UpdateCheckState.CHECKING)
+
+    assert controller.check(False) is False
 
 
 def test_worker_completion_keeps_check_in_flight_until_qt_delivers_result(qt_app, monkeypatch):
@@ -356,9 +363,9 @@ def test_download_reuses_verified_archive_after_reading_current_checksum(release
     ready = Mock()
     controller.download_ready.connect(ready)
     try:
-        controller.download(release)
+        assert controller.download(release) is True
         first = ready.call_args
-        controller.download(release)
+        assert controller.download(release) is True
 
         assert ready.call_args_list == [first, first]
         assert first.args[0].is_file()

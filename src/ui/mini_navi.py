@@ -98,6 +98,7 @@ class MiniNaviLockButtonWindow(QWidget):
 
         self.act4_button = QPushButton("Act4")
         self.act4_button.setCheckable(True)
+        self.act4_button.setFocusPolicy(Qt.NoFocus)
         self.act4_button.setFixedSize(52, 28)
         self.act4_button.setCursor(QCursor(Qt.PointingHandCursor))
         self.act4_button.setToolTip("Act4攻略チェックの表示／非表示を切り替えます")
@@ -110,7 +111,7 @@ class MiniNaviLockButtonWindow(QWidget):
                 font-size: {theme_font_size(12)}px;
                 font-weight: bold;
             }}
-            QPushButton:hover, QPushButton:focus {{
+            QPushButton:hover {{
                 background: {theme_rgba('accent_soft', 73, 110, 50, 230)};
                 border-color: {theme_rgba('overlay_border', 176, 255, 123, 220)};
             }}

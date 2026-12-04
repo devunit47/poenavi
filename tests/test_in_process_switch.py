@@ -172,6 +172,7 @@ def test_round_trip_through_title_and_tray_saves_timer_and_retires_windows(
     navi1.detach_panel("timer")
     detached = navi1.detached_panel_windows["timer"]
     navi1.start_timer()
+    navi1.start_time -= 1
     assert navi1.timer.isActive()
     timer_path = navi1._timer_state_path()
     save_timer = Mock(wraps=navi1._save_timer_state_payload)
@@ -291,6 +292,7 @@ def test_geometry_save_failure_stops_services_and_restores_previous_window(
     dialog = QDialog(old)
     dialog.show()
     old.start_timer()
+    old.start_time -= 1
 
     stops = []
     for name in ("keyboard_listener", "suppressed_capture_hotkey", "voicevox_tts"):

@@ -44,6 +44,13 @@ class ConfigManager:
         "timer_poe2.json",
         "pob_import_data.json",
     ]
+    _recovery_notice = None
+
+    @classmethod
+    def consume_recovery_notice(cls):
+        notice = cls._recovery_notice
+        cls._recovery_notice = None
+        return notice
 
     @classmethod
     def _get_base_dir(cls):
@@ -701,11 +708,16 @@ class ConfigManager:
             print(f"[WARN] Failed to handle legacy config: {exc}")
 
         raw_config = None
+        recovery_notice = None
         if config_path.exists():
             try:
                 raw_config = cls._read_config(config_path)
-            except ValueError:
-                cls._backup_config(config_path, reason="broken")
+            except ValueError as error:
+                backup_path = cls._backup_config(config_path, reason="broken")
+                recovery_notice = {
+                    "backup_path": str(backup_path),
+                    "error": f"{type(error).__name__}: {error}",
+                }
 
         if raw_config is None:
             config = cls._load_default_config_template()
@@ -716,6 +728,8 @@ class ConfigManager:
             config = cls.migrate_pob_import_data_from_config(config)
             if config != raw_config:
                 cls._write_json(config_path, config)
+                if recovery_notice is not None:
+                    cls._recovery_notice = recovery_notice
         except (OSError, UnicodeError) as exc:
             if raw_config is None:
                 raise

@@ -1,4 +1,4 @@
-APP_VERSION = "4.5.6"
+APP_VERSION = "5.0.0"
 IS_FORK = True
 FORK_LABEL = "Fork"
 

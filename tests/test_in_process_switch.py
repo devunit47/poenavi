@@ -402,7 +402,8 @@ def test_partial_window_initialization_stops_services_before_fallback(session, m
     monkeypatch.setattr("src.ui.poetore_mode_window.GlobalHotkeyService", lambda *_a, **_kw: trade_hotkeys)
     failed_window = None
 
-    def fail(window):
+    def fail(window, *, prewarm):
+        assert prewarm is False
         nonlocal failed_window
         failed_window = window
         raise RuntimeError("trade result window failed")

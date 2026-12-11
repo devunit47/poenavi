@@ -6,14 +6,16 @@ import time
 from enum import StrEnum
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QCursor, QMouseEvent
+from PySide6.QtGui import QCursor, QFontMetrics, QMouseEvent, QTextDocument
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSizeGrip,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -32,8 +34,10 @@ from src.ui.window_flags import (
     native_window_z_order_state,
     set_native_window_topmost,
 )
+from src.ui.window_geometry import fit_saved_window_geometry
 from src.utils.config_manager import ConfigManager
 from src.utils.state_machine import StateMachine
+from src.utils.guide_data import LEAGUE_BONUS_REWARD_LABEL
 from src.utils.window_focus import (
     get_foreground_window,
     get_next_visible_window_after,
@@ -146,7 +150,16 @@ class MiniNaviLockButtonWindow(QWidget):
     def sync_from_overlay(self):
         cfg = self.overlay.config()
         show_lock_button = bool(cfg.get("show_lock_button", True))
-        if not self.overlay.isVisible() or not cfg.get("enabled", False):
+        if self.overlay._interaction_active():
+            if self.isVisible():
+                self._align_to_overlay()
+            return
+        if (
+            not self.overlay.isVisible()
+            or not cfg.get("enabled", False)
+            or self.overlay._obs_waiting
+            or not self.overlay.outer.isVisible()
+        ):
             self.hide()
             return
         self.restore_button.setVisible(True)
@@ -167,13 +180,23 @@ class MiniNaviLockButtonWindow(QWidget):
             buttons.append(self.act4_button)
         if show_lock_button:
             buttons.append(self.button)
-        width = sum(button.width() for button in buttons) + 4 * (len(buttons) - 1)
+        compact = self.overlay.is_compact_mode()
+        self.setFixedHeight(24 if compact else 28)
+        self.layout().setSpacing(2 if compact else 4)
+        for button, width, compact_width in ((self.restore_button, 44, 29),
+                                              (self.act4_button, 52, 30), (self.button, 30, 24)):
+            button.setFixedSize(compact_width if compact else width, self.height())
+        width = sum(button.width() for button in buttons) + self.layout().spacing() * (len(buttons) - 1)
         self.setFixedWidth(width)
         self.button.setText("🔒" if cfg.get("locked", True) else "🔓")
-        self.move(self.overlay.x() + self.overlay.width() - self.width() - 4, self.overlay.y() + 4)
+        self._align_to_overlay()
         self.show()
         if self.overlay._last_topmost_state:
             self.raise_()
+
+    def _align_to_overlay(self):
+        y_offset = ((self.overlay.height() - self.height()) // 2 if self.overlay.is_compact_mode() else 4)
+        self.move(self.overlay.x() + self.overlay.width() - self.width() - 4, self.overlay.y() + y_offset)
 
     def _toggle_act4_checklist(self):
         main_window = self.overlay.main_window
@@ -196,11 +219,14 @@ class MiniNaviOverlay(QWidget):
     _obs_sm: StateMachine[MiniNaviObsState] | None = None
 
     WAITING_FOR_AREA_TEXT = "エリアに入場すると攻略ガイドが表示されます"
+    COMPACT_WAITING_TEXT = "エリア入場待ち"
     OBS_WINDOW_TITLE = "みになび - OBSキャプチャ"
     OBS_WAITING_SIZE = 8
     OBS_WAITING_OPACITY = 0.01
     COMPACT_DEFAULT_WIDTH = 600
     COMPACT_DEFAULT_HEIGHT = 110
+    STANDARD_METADATA_ROW_HEIGHT = 22
+    LEAGUE_REWARD_ROW_HEIGHT = 28
 
     DIRECTION_ARROWS = {
         "n": "⬆", "s": "⬇", "e": "➡", "w": "⬅",
@@ -265,6 +291,8 @@ class MiniNaviOverlay(QWidget):
         self._current_has_area_note = False
         self._muted_content = False
         self._lock_button_hidden_for_drag = False
+        self._obs_waiting = False
+        self._rendered_compact = None
         self._fade_timer = QTimer(self)
         self._fade_timer.setSingleShot(True)
         self._fade_timer.timeout.connect(self._fade_to_idle_opacity)
@@ -303,12 +331,40 @@ class MiniNaviOverlay(QWidget):
         self.exp_label.setWordWrap(False)
         self.exp_label.installEventFilter(self)
         left_column.addWidget(self.exp_label, stretch=0)
+
+        self.exp_farm_badge = QLabel("★ EXP稼ぎ")
+        self.exp_farm_badge.setAlignment(Qt.AlignCenter)
+        self.exp_farm_badge.setFixedWidth(112)
+        self.exp_farm_badge.installEventFilter(self)
+        self.exp_farm_badge.hide()
+        left_column.addWidget(self.exp_farm_badge, stretch=0, alignment=Qt.AlignHCenter)
         left_column.addStretch(1)
         layout.addLayout(left_column)
 
         right_column = QVBoxLayout()
         right_column.setContentsMargins(0, 0, 0, 0)
         right_column.setSpacing(5)
+
+        self.metadata_row_widget = QWidget()
+        self.metadata_row_widget.setFixedHeight(self.STANDARD_METADATA_ROW_HEIGHT)
+        self.metadata_row_widget.setStyleSheet("background: transparent;")
+        metadata_row = QHBoxLayout(self.metadata_row_widget)
+        metadata_row.setContentsMargins(0, 0, 0, 0)
+        metadata_row.setSpacing(6)
+
+        self.league_reward_badge = QLabel("")
+        self.league_reward_badge.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.league_reward_badge.setFixedHeight(self.LEAGUE_REWARD_ROW_HEIGHT)
+        self.league_reward_badge.setStyleSheet(
+            "color: #d9ffe8; background: rgba(18, 61, 43, 220); "
+            "border: 1px solid #57c98b; border-radius: 4px; "
+            "font-size: 12px; font-weight: bold; padding: 1px 6px;"
+        )
+        self.league_reward_badge.installEventFilter(self)
+        self.league_reward_badge.hide()
+        metadata_row.addWidget(
+            self.league_reward_badge, stretch=1, alignment=Qt.AlignLeft,
+        )
 
         self.area_note_badge = QLabel("エリアメモあり")
         self.area_note_badge.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -317,7 +373,10 @@ class MiniNaviOverlay(QWidget):
         )
         self.area_note_badge.installEventFilter(self)
         self.area_note_badge.hide()
-        right_column.addWidget(self.area_note_badge, stretch=0, alignment=Qt.AlignRight)
+        metadata_row.addWidget(self.area_note_badge, stretch=0, alignment=Qt.AlignRight)
+        self.metadata_row_widget.installEventFilter(self)
+        self.metadata_row_widget.hide()
+        right_column.addWidget(self.metadata_row_widget, stretch=0)
 
         self.text_label = QLabel("")
         self.text_label.setTextFormat(Qt.RichText)
@@ -325,6 +384,15 @@ class MiniNaviOverlay(QWidget):
         self.text_label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         self.text_label.setMinimumWidth(150)
         self.text_label.installEventFilter(self)
+        self.text_scroll = QScrollArea()
+        self.text_scroll.setFrameShape(QFrame.NoFrame)
+        self.text_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.text_scroll.setWidgetResizable(True)
+        self.text_scroll.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.text_scroll.setStyleSheet("background: transparent;")
+        self.text_scroll.viewport().installEventFilter(self)
+        right_column.addWidget(self.text_scroll, stretch=1)
+        self._text_column = right_column
         right_column.addWidget(self.text_label, stretch=1)
 
         layout.addLayout(right_column, stretch=1)
@@ -354,18 +422,13 @@ class MiniNaviOverlay(QWidget):
         if refresh_window_flags:
             self._apply_window_flags()
         geometry = self._geometry_config()
-        if self.is_compact_mode() and not geometry:
-            default_geometry = self._compact_default_geometry()
-            self.resize(default_geometry.width(), default_geometry.height())
-            self.move(default_geometry.topLeft())
-        else:
-            self.resize(
-                int(geometry.get("width", cfg.get("width", 800))),
-                int(geometry.get("height", cfg.get("height", 130))),
-            )
-            pos = geometry.get("position", {}) if isinstance(geometry.get("position"), dict) else {}
-            self.move(int(pos.get("x", cfg.get("position", {}).get("x", 80))), int(pos.get("y", cfg.get("position", {}).get("y", 160))))
-        self._show_strong_opacity(restart_fade=False)
+        if self.is_compact_mode() and not self._obs_waiting:
+            self.setMinimumSize(0, 0)
+        if not self.is_compact_mode() and not self._interaction_active() and not self._obs_waiting:
+            self.setMinimumSize(220, 70)
+            self.setGeometry(self._visible_geometry(geometry, cfg))
+        if not self._obs_waiting:
+            self._show_strong_opacity(restart_fade=False)
         font_size = int(cfg.get("font_size", 18))
         window_opacity_pct = max(5, min(int(cfg.get("window_opacity", 100)), 100))
         bg_alpha = int(window_opacity_pct / 100.0 * 255)
@@ -378,36 +441,113 @@ class MiniNaviOverlay(QWidget):
             }}
         """)
         if self.is_compact_mode():
-            self.outer.layout().setContentsMargins(6, 5, 6, 5)
+            self.metadata_row_widget.setFixedHeight(17)
+            if self.text_scroll.widget() is None:
+                self._text_column.removeWidget(self.text_label)
+                self.text_label.setMinimumSize(0, 0)
+                self.text_label.setMaximumSize(16777215, 16777215)
+                self.text_scroll.setWidget(self.text_label)
+            self.text_scroll.show()
+            self.outer.layout().setContentsMargins(6, 4, self._compact_control_width() + 8, 4)
             self.outer.layout().setSpacing(4)
             self.arrow_label.setFixedSize(40, 24)
             self.exp_label.setFixedWidth(40)
             self.arrow_label.setStyleSheet("color: #FF69B4; font-size: 24px; font-weight: bold; line-height: 100%; background: transparent;")
             self.exp_label.setStyleSheet(f"color: {theme_color('overlay_text', '#ffffff')}; font-size: {theme_font_size(10)}px; line-height: 110%; background: transparent;")
+            self.exp_farm_badge.hide()
         else:
-            self.outer.layout().setContentsMargins(10, 8, 12, 8)
+            metadata_height = (
+                self.LEAGUE_REWARD_ROW_HEIGHT
+                if not self.league_reward_badge.isHidden()
+                else self.STANDARD_METADATA_ROW_HEIGHT
+            )
+            self.metadata_row_widget.setFixedHeight(metadata_height)
+            if self.text_scroll.widget() is not None:
+                self.text_label.hide()
+                self.text_scroll.takeWidget()
+                self.text_label.setMinimumHeight(0)
+                self.text_label.setMaximumHeight(16777215)
+                self._text_column.addWidget(self.text_label, stretch=1)
+                self.text_label.show()
+            self.text_scroll.hide()
+            vertical_margin = 3 if not self.metadata_row_widget.isHidden() else 8
+            self.outer.layout().setContentsMargins(
+                10, vertical_margin, 12, vertical_margin,
+            )
             self.outer.layout().setSpacing(8)
             self.arrow_label.setFixedSize(118, 30)
             self.exp_label.setFixedWidth(118)
             self.arrow_label.setStyleSheet("color: #FF69B4; font-size: 36px; font-weight: bold; line-height: 100%; background: transparent;")
             self.exp_label.setStyleSheet(f"color: {theme_color('overlay_text', '#ffffff')}; font-size: {theme_font_size(15)}px; line-height: 110%; background: transparent;")
+            self._style_exp_farm_badge()
         text_color = theme_color("muted_text", "#999999") if self._muted_content else theme_color("overlay_text", "#ffffff")
         self.text_label.setStyleSheet(f"color: {text_color}; font-size: {theme_font_size(font_size)}px; line-height: 120%; background: transparent;")
         fit_theme_fixed_geometry(self.outer)
         self._apply_text_opacity(int(cfg.get("text_opacity", 100)))
-        self.size_grip.setVisible(not bool(cfg.get("locked", True)))
+        self.size_grip.setVisible(not self.is_compact_mode() and not bool(cfg.get("locked", True)))
         self._apply_click_through()
         self._sync_lock_button()
         self._configure_topmost_monitor()
+        if not self._obs_waiting and self._rendered_compact != self.is_compact_mode() and self._current_content is not None:
+            self._rendered_compact = self.is_compact_mode()
+            self.show_last_content_or_waiting()
+        elif not self._obs_waiting and self._current_content is not None:
+            self._fit_height_to_content()
 
     def _apply_text_opacity(self, opacity_pct: int):
         """みになび本文・矢印・経験値表示の文字透過率を適用。"""
         from PySide6.QtWidgets import QGraphicsOpacityEffect
         opacity = max(0.0, min(int(opacity_pct) / 100.0, 1.0))
-        for widget in (self.arrow_label, self.exp_label, self.text_label, self.area_note_badge):
+        for widget in (
+            self.arrow_label,
+            self.exp_label,
+            self.exp_farm_badge,
+            self.text_label,
+            self.league_reward_badge,
+            self.area_note_badge,
+        ):
             effect = QGraphicsOpacityEffect(widget)
             effect.setOpacity(opacity)
             widget.setGraphicsEffect(effect)
+
+    def _style_exp_farm_badge(self):
+        """PoE1は省スペース、PoE2は強調枠付きで経験値ファームを示す。"""
+        if str(self._current_zone_id or "").startswith("poe2_"):
+            self.exp_farm_badge.setFixedHeight(22)
+            self.exp_farm_badge.setStyleSheet(
+                "color: #fff3b0; background: rgba(98, 67, 0, 220); "
+                "border: 1px solid #ffd54f; border-radius: 4px; "
+                "font-size: 12px; font-weight: bold; padding: 1px 4px;"
+            )
+            return
+        self.exp_farm_badge.setFixedHeight(17)
+        self.exp_farm_badge.setStyleSheet(
+            "color: #ffd54f; background: transparent; border: none; "
+            "font-size: 12px; font-weight: bold; padding: 0;"
+        )
+
+    def _update_league_reward_badge(self, mini_navi: dict, muted: bool) -> None:
+        reward = mini_navi.get("league_bonus_reward")
+        text = reward.get("text", "").strip() if isinstance(reward, dict) else ""
+        show = bool(text) and not muted and not self.is_compact_mode()
+        self.league_reward_badge.setVisible(show)
+        if show:
+            full_text = f"◆ {LEAGUE_BONUS_REWARD_LABEL}: {text}"
+            note_width = (
+                self.area_note_badge.sizeHint().width()
+                if not self.area_note_badge.isHidden()
+                else 0
+            )
+            available = max(120, self.width() - 118 - 72 - note_width)
+            rendered = QFontMetrics(self.league_reward_badge.font()).elidedText(
+                full_text, Qt.ElideRight, available - 14,
+            )
+            self.league_reward_badge.setMaximumWidth(available)
+            self.league_reward_badge.setText(rendered)
+            self.league_reward_badge.setToolTip(full_text)
+        else:
+            self.league_reward_badge.clear()
+            self.league_reward_badge.setToolTip("")
 
     def update_content(
         self,
@@ -417,6 +557,10 @@ class MiniNaviOverlay(QWidget):
         zone_id: str | None = None,
         has_area_note: bool = False,
     ):
+        previous_text = self._current_content.get("text") if isinstance(self._current_content, dict) else None
+        incoming_text = mini_navi.get("text") if isinstance(mini_navi, dict) else None
+        new_text = previous_text != incoming_text or self._current_zone_id != zone_id
+        self._rendered_compact = self.is_compact_mode()
         self._current_content = mini_navi
         self._current_exp_guide = exp_guide
         self._muted_content = muted
@@ -430,6 +574,8 @@ class MiniNaviOverlay(QWidget):
             self.collapse_for_obs()
             return
         text = mini_navi.get("text", "") or ""
+        if muted and text == self.WAITING_FOR_AREA_TEXT and self.is_compact_mode():
+            text = self.COMPACT_WAITING_TEXT
         direction = mini_navi.get("direction", "none") or "none"
         # 既存configに max_lines=3 が保存されていても、みになび本文が欠けないよう最低4行は表示する。
         lines = [line for line in text.splitlines() if line.strip()]
@@ -446,12 +592,22 @@ class MiniNaviOverlay(QWidget):
         self.exp_label.setText(self._render_exp_guide(exp_guide))
         fit_theme_fixed_geometry(self.exp_label)
         self.exp_label.setVisible(bool(exp_guide) and not self.is_compact_mode())
+        show_exp_farm = mini_navi.get("exp_farm") is True and not muted and not self.is_compact_mode()
+        self.exp_farm_badge.setVisible(show_exp_farm)
+        self._style_exp_farm_badge()
         self.text_label.setAlignment(Qt.AlignCenter if muted else Qt.AlignVCenter | Qt.AlignLeft)
         self.text_label.setText("<br>".join(self._render_line(line) for line in lines))
         self.area_note_badge.setVisible(bool(has_area_note) and not muted)
+        self._update_league_reward_badge(mini_navi, muted)
+        self.metadata_row_widget.setVisible(
+            not self.area_note_badge.isHidden() or not self.league_reward_badge.isHidden()
+        )
         self.expand_from_obs()
         self.apply_settings(refresh_window_flags=False)
-        self._fit_height_to_content()
+        # apply_settingsで保存済み幅へ戻した後の実幅を使って省略位置を確定する。
+        self._update_league_reward_badge(mini_navi, muted)
+        if new_text:
+            self.text_scroll.verticalScrollBar().setValue(0)
         # 8px待機状態の上限を解除した直後に、Qtの大きなsizeHintが一瞬
         # 描画されないよう、完成geometryになってから本文を表示する。
         self.outer.show()
@@ -481,6 +637,7 @@ class MiniNaviOverlay(QWidget):
 
     def collapse_for_obs(self):
         """同じネイティブウィンドウを維持したまま、画面端へ極小透明で収納する。"""
+        self._end_interaction(sync=False)
         self._fade_timer.stop()
         suspend_theme_fixed_geometry(self, True)
         self._ensure_obs_sm().transition(MiniNaviObsState.WAITING, allow_same=True)
@@ -500,7 +657,8 @@ class MiniNaviOverlay(QWidget):
             return
         self._ensure_obs_sm().transition(MiniNaviObsState.ACTIVE)
         self.setMaximumSize(16777215, 16777215)
-        self.setMinimumSize(220, 70)
+        minimum = (0, 0) if self.is_compact_mode() else (220, 70)
+        self.setMinimumSize(*minimum)
         suspend_theme_fixed_geometry(self, False)
 
     def show_waiting_for_area(self):
@@ -563,13 +721,52 @@ class MiniNaviOverlay(QWidget):
             return screen.availableGeometry()
         return QRect(0, 0, self.COMPACT_DEFAULT_WIDTH, self.COMPACT_DEFAULT_HEIGHT)
 
-    def _compact_default_geometry(self) -> QRect:
-        available = self._available_screen_geometry()
-        width = min(self.COMPACT_DEFAULT_WIDTH, available.width())
-        height = min(self.COMPACT_DEFAULT_HEIGHT, available.height())
-        x = available.x() + (available.width() - width) // 2
-        y = available.bottom() - height + 1
-        return QRect(x, y, width, height)
+    def _visible_geometry(self, geometry: dict, cfg: dict) -> QRect:
+        """保存位置を有効な画面内へ収め、完全に画面外なら既定位置へ戻す。"""
+        position = geometry.get("position")
+        if not isinstance(position, dict):
+            position = cfg.get("position")
+        if not isinstance(position, dict):
+            position = self.DEFAULT_CONFIG["position"]
+
+        def integer(value, default):
+            try:
+                return int(value)
+            except (TypeError, ValueError, OverflowError):
+                return default
+
+        width = integer(
+            geometry.get("width", cfg.get("width")), self.DEFAULT_CONFIG["width"],
+        )
+        height = integer(
+            geometry.get("height", cfg.get("height")), self.DEFAULT_CONFIG["height"],
+        )
+        if width <= 0:
+            width = self.DEFAULT_CONFIG["width"]
+        if height <= 0:
+            height = self.DEFAULT_CONFIG["height"]
+        saved = {
+            "x": integer(position.get("x"), self.DEFAULT_CONFIG["position"]["x"]),
+            "y": integer(position.get("y"), self.DEFAULT_CONFIG["position"]["y"]),
+            "width": width,
+            "height": height,
+        }
+        screens = [screen.availableGeometry() for screen in QApplication.screens()]
+        fitted = fit_saved_window_geometry(
+            saved, screens, minimum_width=220, minimum_height=70,
+        )
+        if fitted is not None:
+            return fitted
+
+        available = QApplication.primaryScreen().availableGeometry()
+        fallback = {
+            **saved,
+            "x": available.x() + self.DEFAULT_CONFIG["position"]["x"],
+            "y": available.y() + self.DEFAULT_CONFIG["position"]["y"],
+        }
+        return fit_saved_window_geometry(
+            fallback, (available,), minimum_width=220, minimum_height=70,
+        ) or QRect(available.topLeft(), available.size())
 
     def _save_parent_config(self):
         if self.main_window and hasattr(self.main_window, "config"):
@@ -611,10 +808,17 @@ class MiniNaviOverlay(QWidget):
                 getattr(self, "outer", None),
                 getattr(self, "arrow_label", None),
                 getattr(self, "exp_label", None),
+                getattr(self, "exp_farm_badge", None),
                 getattr(self, "text_label", None),
+                getattr(self, "metadata_row_widget", None),
+                getattr(self, "league_reward_badge", None),
+                getattr(self, "area_note_badge", None),
+                self.text_scroll.viewport() if hasattr(self, "text_scroll") else None,
             ) if widget is not None
         )
         if watched in drag_widgets:
+            if event.type() == QEvent.UngrabMouse:
+                self._end_interaction()
             event_type = event.type()
             if event_type == QEvent.MouseButtonPress:
                 pos = watched.mapTo(self, event.position().toPoint())
@@ -650,21 +854,20 @@ class MiniNaviOverlay(QWidget):
             return False
         if event.button() != Qt.LeftButton:
             return False
-        edges = self._hit_test_edges(pos)
+        edges = "" if self.is_compact_mode() else self._hit_test_edges(pos)
         if edges:
             self._resize_edges = edges
             self._resize_start_pos = event.globalPosition().toPoint()
             self._resize_start_geom = self.geometry()
         else:
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-        if hasattr(self, "lock_button_window") and self.lock_button_window.isVisible():
-            self.lock_button_window.hide()
-            self._lock_button_hidden_for_drag = True
         self._show_strong_opacity(restart_fade=False)
         event.accept()
         return True
 
     def _handle_overlay_move(self, event: QMouseEvent, pos: QPoint) -> bool:
+        if self._interaction_active() and not event.buttons() & Qt.LeftButton:
+            self._end_interaction()
         if self.config().get("locked", True):
             self.unsetCursor()
             return False
@@ -679,19 +882,27 @@ class MiniNaviOverlay(QWidget):
         self._update_resize_cursor(pos)
         return False
 
-    def _handle_overlay_release(self, event: QMouseEvent, pos: QPoint) -> bool:
-        moved = self._drag_pos is not None or bool(self._resize_edges)
+    def _interaction_active(self):
+        return self._drag_pos is not None or bool(self._resize_edges)
+
+    def _end_interaction(self, *, sync=True):
+        if not self._interaction_active():
+            return False
         self._drag_pos = None
         self._resize_edges = ""
         self._resize_start_pos = None
         self._resize_start_geom = None
-        self._update_resize_cursor(pos)
-        if moved:
-            self._save_geometry_to_config()
-            if self._lock_button_hidden_for_drag:
-                self._lock_button_hidden_for_drag = False
-                self._sync_lock_button()
+        self._save_geometry_to_config()
+        if sync:
+            self._fit_height_to_content()
+            self._sync_lock_button()
+            self._refresh_topmost_state()
             self._maybe_start_fade_timer()
+        return True
+
+    def _handle_overlay_release(self, event: QMouseEvent, pos: QPoint) -> bool:
+        if event.button() == Qt.LeftButton and self._end_interaction():
+            self._update_resize_cursor(pos)
             event.accept()
             return True
         return False
@@ -715,7 +926,13 @@ class MiniNaviOverlay(QWidget):
         self._sync_lock_button()
         super().resizeEvent(event)
 
+    def event(self, event):
+        if event.type() == QEvent.UngrabMouse and hasattr(self, "_drag_pos"):
+            self._end_interaction()
+        return super().event(event)
+
     def hideEvent(self, event):
+        self._end_interaction(sync=False)
         self.lock_button_window.hide()
         super().hideEvent(event)
 
@@ -789,6 +1006,8 @@ class MiniNaviOverlay(QWidget):
             desired = False
         else:
             desired = self._poe_is_active_context()
+            if not desired and self._interaction_active() and self._last_topmost_state is True:
+                return  # Keep the held window above until the local gesture ends.
         if desired == self._last_topmost_state:
             return
         previous = self._last_topmost_state
@@ -885,7 +1104,7 @@ class MiniNaviOverlay(QWidget):
         return edges
 
     def _update_resize_cursor(self, pos: QPoint):
-        if self.config().get("locked", True):
+        if self.config().get("locked", True) or self.is_compact_mode():
             self.unsetCursor()
             return
         edges = self._hit_test_edges(pos)
@@ -937,42 +1156,98 @@ class MiniNaviOverlay(QWidget):
             self.text_label.setFixedWidth(max(150, self.width() - self.arrow_label.width() - 72))
             return
 
-        left_width = max(
-            self.arrow_label.width() if self.arrow_label.isVisible() else 0,
-            self.exp_label.width() if self.exp_label.isVisible() else 0,
-        )
-        grip_width = self.size_grip.width() if self.size_grip.isVisible() else 0
-        visible_columns = int(left_width > 0) + int(grip_width > 0)
-        layout = self.outer.layout()
-        available_width = layout.contentsRect().width()
-        if available_width <= 0:
-            return
-        text_width = available_width - left_width - grip_width - layout.spacing() * visible_columns
-        self.text_label.setFixedWidth(max(1, text_width))
+        # The compact scroll area owns the label width.
 
     def _fit_height_to_content(self):
         """フォントサイズ変更時に本文が切れない高さまで自動拡張する。"""
+        if self.is_compact_mode():
+            if not self._interaction_active() and not self._obs_waiting:
+                self._fit_compact_content()
+            return
         self._update_text_width_for_current_size()
         self.text_label.adjustSize()
         margins = self.outer.layout().contentsMargins()
         left_column_height = self.arrow_label.sizeHint().height()
         if self.exp_label.isVisible():
             left_column_height += self.exp_label.sizeHint().height()
-        needed_height = max(
-            self.minimumHeight(),
-            self.text_label.sizeHint().height() + margins.top() + margins.bottom() + 14,
-            left_column_height + margins.top() + margins.bottom() + 4,
+        metadata_height_delta = (
+            max(
+                0,
+                self.metadata_row_widget.height()
+                - self.STANDARD_METADATA_ROW_HEIGHT,
+            )
+            if not self.metadata_row_widget.isHidden()
+            else 0
         )
-        if self.is_compact_mode():
-            available = self._available_screen_geometry()
-            self.resize(self.width(), min(needed_height, available.height()))
-            x = min(max(self.x(), available.left()), available.right() - self.width() + 1)
-            y = min(max(self.y(), available.top()), available.bottom() - self.height() + 1)
-            self.move(x, y)
-            self._sync_lock_button()
-        elif needed_height > self.height():
+        base_needed_height = max(
+            self.minimumHeight(),
+            self.text_label.sizeHint().height()
+            + margins.top()
+            + margins.bottom()
+            + 14,
+            left_column_height
+            + margins.top()
+            + margins.bottom()
+            + 4,
+        )
+        if metadata_height_delta:
+            base_needed_height = max(
+                base_needed_height,
+                self.DEFAULT_CONFIG["height"],
+            )
+        needed_height = base_needed_height + metadata_height_delta
+        if needed_height > self.height():
             self.resize(self.width(), needed_height)
             self._sync_lock_button()
+
+    def _compact_control_width(self):
+        main = self.main_window
+        act4 = bool(main and getattr(main, "is_act4_checklist_available_context", lambda: False)())
+        return 29 + (32 if act4 else 0) + (26 if self.config().get("show_lock_button", True) else 0)
+
+    def _fit_compact_content(self):
+        position = self._geometry_config().get("position")
+        if isinstance(position, dict) and "x" in position and "y" in position:
+            anchor = QPoint(int(position["x"]), int(position["y"]))
+        else:
+            anchor = None
+        screen = QApplication.screenAt(anchor) if anchor is not None else None
+        available = screen.availableGeometry() if screen is not None else self._available_screen_geometry()
+        self.outer.layout().setContentsMargins(6, 4, self._compact_control_width() + 8, 4)
+        margins = self.outer.layout().contentsMargins()
+        horizontal = margins.left() + margins.right()
+        vertical = margins.top() + margins.bottom() + 2 * self.outer.frameWidth()
+        arrow_width = 44 if not self.arrow_label.isHidden() else 0
+        cfg = self.config()
+        doc = QTextDocument()
+        doc.setDocumentMargin(0)
+        doc.setDefaultFont(self.text_label.font())
+        doc.setHtml(self.text_label.text())
+        # Allow for QLabel versus QTextDocument rounding and frame insets.
+        preferred = int(doc.idealWidth() + 1) + horizontal + arrow_width + 22
+        width_cap = min(available.width(), max(250, min(650, int(available.width() * .8))))
+        badge = self.area_note_badge.sizeHint().height() + 5 if not self.area_note_badge.isHidden() else 0
+        width = min(width_cap, max(horizontal + arrow_width + 24, preferred, self.area_note_badge.sizeHint().width() + horizontal if badge else 0))
+        content_width = max(1, width - horizontal - arrow_width)
+        doc.setTextWidth(content_width)
+        self.text_label.setMinimumHeight(0)
+        body = max(int(doc.size().height() + 2), self.text_label.heightForWidth(max(1, content_width - 2)) + 2)
+        max_body = max(24, available.height() - vertical - badge)
+        overflowing = body > max_body
+        self.text_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if overflowing else Qt.ScrollBarAlwaysOff)
+        self.lock_button_window.button.setToolTip("解除してスクロールできます" if overflowing and cfg.get("locked", True) else "みになびのロックを切り替えます")
+        if overflowing:
+            doc.setTextWidth(max(1, content_width - self.text_scroll.verticalScrollBar().sizeHint().width()))
+            body = max(int(doc.size().height() + 2), self.text_label.heightForWidth(max(1, int(doc.textWidth()) - 2)) + 2)
+        self.text_label.setMinimumHeight(body)
+        height = min(available.height(), vertical + badge + max(24, body) + 2)
+        self.setMinimumSize(0, 0)
+        self.resize(width, height)
+        if anchor is None:
+            anchor = QPoint(available.x() + (available.width() - width) // 2, available.bottom() - height + 1)
+        x = max(available.left(), min(anchor.x(), available.right() - self.width() + 1))
+        y = max(available.top(), min(anchor.y(), available.bottom() - self.height() + 1))
+        self.move(x, y)
 
     def _render_exp_guide(self, exp_guide: dict | None) -> str:
         if not isinstance(exp_guide, dict):

@@ -156,11 +156,8 @@ class MapImageDialog(QDialog):
         self._positioned = False
 
         self.setWindowTitle(os.path.basename(image_path))
-        from src.utils.config_manager import ConfigManager
-        flags = Qt.Dialog
-        if ConfigManager.load_config().get("always_on_top", True):
-            flags |= Qt.WindowStaysOnTopHint
-        self.setWindowFlags(flags)
+        from src.ui.window_flags import _with_optional_always_on_top
+        self.setWindowFlags(_with_optional_always_on_top(Qt.Dialog, parent))
         self.setStyleSheet(f"background: {theme_color('surface', '#111122')};")
         self.setMinimumSize(200, 150)
         

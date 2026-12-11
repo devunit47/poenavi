@@ -246,11 +246,36 @@ try {
         throw "Release audit failed: diagnostic marker leaked into normal release"
     }
     $totalUncompressed = ($archive.Entries | Measure-Object -Property Length -Sum).Sum
-    if ($totalUncompressed -gt 512MB) {
-        throw "Release audit failed: updater-compatible archive exceeds 512 MiB after extraction"
+    $maxTotalUncompressed = 768MB
+    $maxSingleFileSize = 192MB
+    $legacyMaxTotalUncompressed = 512MB
+    $legacyMaxSingleFileSize = 128MB
+    Write-Output "Release archive uncompressed size: $totalUncompressed bytes"
+    if ($totalUncompressed -gt $maxTotalUncompressed) {
+        throw "Release audit failed: updater-compatible archive exceeds 768 MiB after extraction"
+    }
+    $oversizedEntries = @($archive.Entries | Where-Object { $_.Length -gt $maxSingleFileSize })
+    if ($oversizedEntries.Count -gt 0) {
+        $oversizedNames = @($oversizedEntries | ForEach-Object { $_.FullName })
+        throw "Release audit failed: updater-compatible archive contains a file exceeding 192 MiB: $($oversizedNames -join ', ')"
+    }
+    if ($totalUncompressed -gt $legacyMaxTotalUncompressed) {
+        throw "Release audit failed: archive is incompatible with the legacy 512 MiB updater limit"
+    }
+    $legacyOversizedEntries = @($archive.Entries | Where-Object {
+        $_.Length -gt $legacyMaxSingleFileSize
+    })
+    if ($legacyOversizedEntries.Count -gt 0) {
+        $legacyOversizedNames = @($legacyOversizedEntries | ForEach-Object {
+            $_.FullName
+        })
+        throw "Release audit failed: archive contains a file incompatible with the legacy 128 MiB updater limit: $($legacyOversizedNames -join ', ')"
     }
     if ($entryNames | Where-Object { $_ -match "(^|/)(PoENaviNdlOcr\.exe|.+\.onnx)$" }) {
         throw "Release audit failed: high-accuracy OCR runtime leaked into PoENavi.zip"
+    }
+    if ($entryNames | Where-Object { $_ -match "(^|/)PoENaviWebView2LoginPoc\.exe$" }) {
+        throw "Release audit failed: WebView2 helper leaked into PoENavi.zip"
     }
 }
 finally {

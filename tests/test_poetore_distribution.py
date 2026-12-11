@@ -77,6 +77,10 @@ def test_release_build_includes_legal_notices_but_not_development_fixtures():
         assert required_ui_asset in script
     assert "dotnet publish tools\\ExpeditionWindowsOcr\\ExpeditionWindowsOcr.csproj" in script
     assert '"--add-data", "build\\expedition-windows-ocr;tools\\ExpeditionWindowsOcr"' in script
+    assert "build_webview2_trade_helper.ps1" not in script
+    assert '"--add-data", "build\\webview2-trade-helper;tools\\PoENaviWebView2LoginPoc"' not in script
+    assert '"--hidden-import", "PySide6.QtWebEngineCore"' not in script
+    assert '"--hidden-import", "PySide6.QtWebEngineWidgets"' not in script
     assert '"--add-data", "build\\ndlocr-dist\\PoENaviNdlOcr;tools\\NDLOcrLite"' not in script
     assert "PoENavi-HighAccuracyOCR" not in script
     assert "requirements-ndlocr.txt" not in script
@@ -84,9 +88,16 @@ def test_release_build_includes_legal_notices_but_not_development_fixtures():
     assert '$ocrPackArgs = @("-c", $ocrPackCode)' in ocr_script
     assert "Invoke-Python @ocrPackArgs" in ocr_script
     assert "Invoke-Python -c $ocrPackCode" not in ocr_script
-    assert "updater-compatible archive exceeds 512 MiB" in script
+    assert "$maxTotalUncompressed = 768MB" in script
+    assert "$maxSingleFileSize = 192MB" in script
+    assert "$legacyMaxTotalUncompressed = 512MB" in script
+    assert "$legacyMaxSingleFileSize = 128MB" in script
+    assert "Release archive uncompressed size: $totalUncompressed bytes" in script
+    assert "updater-compatible archive exceeds 768 MiB" in script
+    assert "updater-compatible archive contains a file exceeding 192 MiB" in script
     assert "high-accuracy OCR runtime leaked into PoENavi.zip" in script
     assert "ExpeditionWindowsOcr.exe" in script
+    assert "WebView2 helper leaked into PoENavi.zip" in script
     assert "PoENaviNdlOcr\\.exe" in script
     assert "PoENaviNdlOcr.exe" in ocr_script
     assert '"scripts\\ndlocr_lite_entry.py"' in ocr_script
@@ -102,9 +113,17 @@ def test_release_build_includes_legal_notices_but_not_development_fixtures():
     assert "expedition_ocr_items.json" in script
     assert "desecration_tiers.json" in script
     assert ".NET 8 runtime" in (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
-    assert "dotnet-runtime-LICENSE.txt" in (
+    assert "Microsoft WebView2 SDK 1.0.4370.26" in (
+        ROOT / "THIRD_PARTY_NOTICES.md"
+    ).read_text(encoding="utf-8")
+    license_collector = (
         ROOT / "scripts" / "collect_third_party_licenses.py"
     ).read_text(encoding="utf-8")
+    assert "dotnet-runtime-LICENSE.txt" in (
+        license_collector
+    )
+    assert "webview2-LICENSE.txt" in license_collector
+    assert "webview2-NOTICE.txt" in license_collector
     assert '"--add-data", "tests;' not in script
     assert '"--add-data", "build;' not in script
     assert "poetore-sources\\.lock\\.json" in script
@@ -175,6 +194,30 @@ def test_ocr_pack_has_a_separate_immutable_prerelease_workflow():
     assert "PoENavi-HighAccuracyOCR.zip" in workflow
     assert "PoENavi-HighAccuracyOCR.zip.sha256" in workflow
     assert "--prerelease" in workflow
+
+
+def test_webview2_helper_has_a_separate_immutable_prerelease_workflow():
+    workflow = (
+        ROOT / ".github" / "workflows" / "release-webview2-helper-pack.yml"
+    ).read_text(encoding="utf-8")
+    script = (ROOT / "scripts" / "build_webview2_helper_pack.ps1").read_text(
+        encoding="utf-8"
+    )
+
+    assert "workflow_dispatch:" in workflow
+    assert "^webview2-helper-v\\d+\\.\\d+\\.\\d+-r\\d+$" in workflow
+    assert "release already exists and must not be overwritten" in workflow
+    assert ".\\scripts\\build_webview2_helper_pack.ps1" in workflow
+    assert "PoENavi-WebView2Helper.zip" in workflow
+    assert "PoENavi-WebView2Helper.zip.sha256" in workflow
+    assert "--prerelease" in workflow
+    assert "build_webview2_trade_helper.ps1" in script
+    assert "PoENaviWebView2LoginPoc.exe" in script
+    assert "dotnet-runtime-LICENSE.txt" in script
+    assert "webview2-LICENSE.txt" in script
+    assert "webview2-NOTICE.txt" in script
+    assert "unsafe paths" in script
+    assert "exceeds 192 MiB" in script
 
 
 def test_friend_diagnostic_build_is_separate_from_normal_release():

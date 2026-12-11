@@ -81,8 +81,9 @@ def maximum_font(qapp, monkeypatch, request):
 WINDOWS = {
     "act4_checklist": ["Act4ChecklistWindow"],
     "startup_dialogs": ["StartupSelectionDialog", "RouteSelectionDialog"],
-    "settings_dialog": ["SettingsDialog", "AreaNoteDialog", "GuideEditorDialog", "GuideSummaryEditorDialog", "MiniNaviEditorDialog", "GemShopSearchTermOverridesDialog"],
+    "settings_dialog": ["SettingsDialog", "AreaNoteDialog", "GuideEditorDialog", "GuideSummaryEditorDialog", "Act2RouteGuideEditorDialog", "LeagueBonusRewardEditorDialog", "MiniNaviEditorDialog", "GemShopSearchTermOverridesDialog"],
     "poetore_settings_dialog": ["PoetoreSettingsDialog"],
+    "poetore_authenticated_search_dialog": ["AuthenticatedSearchDialog", "AuthenticatedSearchConsentDialog"],
     "gem_tracker_widget": ["PoBImportDialog", "PoBSkillSetSelectionDialog"],
     "cheat_sheets": ["CheatSheetManagerDialog", "CheatSheetOverlay"],
     "map_check": ["MapModManagerDialog", "MapCheckWindow"],
@@ -101,10 +102,12 @@ WINDOWS = {
     "mini_navi": ["MiniNaviOverlay"],
 }
 CASES = [(module, name) for module, names in WINDOWS.items() for name in names]
+CASES.append(("poetore.ui", "_ListingItemDetailCard"))
 
 
 def _window(module, name, version, tmp_path):
-    cls = getattr(importlib.import_module("src.ui." + module), name)
+    package = "src." if module == "poetore.ui" else "src.ui."
+    cls = getattr(importlib.import_module(package + module), name)
     config = {"poe_version": version, "hotkeys": {}, "notified_update_version": "99.99.99"}
     if name in ("MainWindow", "PoetoreModeWindow"):
         # Build real widgets but do not start tray, filesystem, OCR or network services.
@@ -133,6 +136,29 @@ def _window(module, name, version, tmp_path):
         return cls(None, "テストエリア", {"text": "テスト"}, zone_id="poe2_test" if version == "poe2" else "test", flag_guides={"complete": {"text": "完了後"}})
     if name == "GuideSummaryEditorDialog":
         return cls(None, "テストエリア", {"default": {"summary": "要約"}, "flags": {"complete": {"summary": "完了後"}}})
+    if name == "Act2RouteGuideEditorDialog":
+        from src.utils.poe2_act2_levels import ACT2_ROUTE_COMPLETION_ZONE_IDS
+
+        zone_id = next(iter(ACT2_ROUTE_COMPLETION_ZONE_IDS.values()))
+        return cls(None, "テストエリア", zone_id, {"objective": "次のエリアへ"}, {})
+    if name == "LeagueBonusRewardEditorDialog":
+        return cls(None, "テストエリア", "変成のオーブ")
+    if name in ("AuthenticatedSearchDialog", "AuthenticatedSearchConsentDialog"):
+        return cls()
+    if name == "_ListingItemDetailCard":
+        from src.poetore.trade import ListingItemDetail, ListingItemMod
+
+        owner = QWidget()
+        card = cls(owner)
+        card._test_owner = owner
+        card.set_detail(ListingItemDetail(
+            name="恐怖の歩調",
+            base_type="謎のレギンス",
+            frame_type=2,
+            mods=(ListingItemMod("最大ライフ +61", "explicit", "P5"),),
+        ))
+        card.set_pinned(True)
+        return card
     if name == "MiniNaviEditorDialog":
         return cls(None, "テストエリア", [{"title": "通常", "key": "default", "text": "次へ", "mini_navi": []}], show_direction=version == "poe1")
     if name == "PoBSkillSetSelectionDialog":
@@ -420,7 +446,7 @@ def test_window_inventory_is_complete():
     # window/component classes must be explicitly assigned to a generating
     # scenario, rather than disappearing from a hand-written factory list.
     embedded = {
-        "_ModFilterTree", "_UniqueRollSlider", "_BinaryToggle", "_ElidedButton",
+        "_ModFilterTree", "_UniqueRollSlider", "_BinaryToggle", "_ElidedButton", "_ListingDetailHoverButton",
         "_TradeOptionComboBox",
         "_CycleButton", "_AreaSegmentedControl",
         "_ReadOnlyFilterChip", "_NumericChipFrame", "_FilterValueEdit",

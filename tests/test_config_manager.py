@@ -28,7 +28,7 @@ def write_default_config(app_dir: Path, overrides=None):
         "poe_version": "poe1",
         "poe_version_mode": "ask",
         "text_color": "#e9ffbd",
-        "always_on_top": True,
+        "topmost_mode": "always",
         "notified_update_version": "",
     }
     if overrides:
@@ -44,6 +44,36 @@ def write_default_config(app_dir: Path, overrides=None):
 
 
 class ConfigManagerTest(unittest.TestCase):
+    def test_schema_v23_preserves_legacy_topmost_on_as_always(self):
+        migrated = ConfigManager._migrate_config({
+            "schemaVersion": 22,
+            "always_on_top": True,
+        })
+
+        self.assertEqual(migrated["topmost_mode"], "always")
+        self.assertNotIn("always_on_top", migrated)
+
+    def test_schema_v23_preserves_legacy_topmost_off_as_never(self):
+        migrated = ConfigManager._migrate_config({
+            "schemaVersion": 22,
+            "always_on_top": False,
+        })
+
+        self.assertEqual(migrated["topmost_mode"], "never")
+        self.assertNotIn("always_on_top", migrated)
+
+    def test_fork_schema_v23_preserves_topmost_off_when_merging_defaults(self):
+        loaded = ConfigManager._merge_config({
+            "schemaVersion": 23,
+            "always_on_top": False,
+            "minimize_behavior": "taskbar",
+        })
+
+        self.assertEqual(loaded["schemaVersion"], ConfigManager.CURRENT_SCHEMA_VERSION)
+        self.assertEqual(loaded["topmost_mode"], "never")
+        self.assertEqual(loaded["minimize_behavior"], "taskbar")
+        self.assertNotIn("always_on_top", loaded)
+
     def test_schema_v19_adds_distinct_exchange_rate_defaults(self):
         migrated = ConfigManager._migrate_config({"schemaVersion": 18})
 
@@ -574,7 +604,7 @@ class ConfigManagerTest(unittest.TestCase):
                 self.assertEqual(loaded["hotkeys"]["start_stop"], "F7")
                 self.assertEqual(loaded["hotkeys"]["reset"], "F2")
                 self.assertEqual(loaded["appearance"]["overrides"]["overlay_text"], "#ABCDEF")
-                self.assertTrue(loaded["always_on_top"])
+                self.assertEqual(loaded["topmost_mode"], "always")
                 self.assertEqual(loaded["notified_update_version"], "")
                 self.assertEqual(loaded["schemaVersion"], ConfigManager.CURRENT_SCHEMA_VERSION)
                 self.assertTrue((user_dir / ConfigManager.CONFIG_FILE).exists())

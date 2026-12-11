@@ -383,7 +383,7 @@ class TradeApiError(RuntimeError):
         self.diagnostic_message = diagnostic_message
 
 
-class TradeSearchCancelled(Exception):
+class TradeSearchCancelled(RuntimeError):
     """The search was replaced before its next request could be sent."""
 
 
@@ -399,9 +399,9 @@ def trade_search_scope(cancel: threading.Event):
         _trade_search_cancel.reset(token)
 
 
-def _raise_if_trade_cancelled() -> None:
+def _raise_if_trade_cancelled(cancelled: Callable[[], bool] | None = None) -> None:
     cancel = _trade_search_cancel.get()
-    if cancel is not None and cancel.is_set():
+    if (cancel is not None and cancel.is_set()) or (cancelled is not None and cancelled()):
         raise TradeSearchCancelled
 
 
@@ -843,6 +843,148 @@ def default_trade_currency(item: ParsedItem) -> str:
 
 
 @dataclass(frozen=True)
+class ListingItemMod:
+    text: str
+    kind: str = "explicit"
+    tier: str = ""
+
+
+@dataclass(frozen=True)
+class ListingItemDetail:
+    name: str = ""
+    base_type: str = ""
+    frame_type: int = 0
+    icon_url: str = ""
+    properties: tuple[str, ...] = ()
+    requirements: tuple[str, ...] = ()
+    sockets: tuple[tuple[str, int], ...] = ()
+    mods: tuple[ListingItemMod, ...] = ()
+    states: tuple[str, ...] = ()
+
+
+def _listing_value_lines(rows: object) -> tuple[str, ...]:
+    lines = []
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict):
+            continue
+        name = _listing_localized_text(row.get("name", ""))
+        values = row.get("values") or ()
+        value_text = ", ".join(
+            str(value[0]).strip()
+            for value in values
+            if isinstance(value, (list, tuple)) and value and str(value[0]).strip()
+        )
+        text = ": ".join(part for part in (name, value_text) if part)
+        if text:
+            lines.append(text)
+    return tuple(lines)
+
+
+def _listing_mod_text(value: object) -> str:
+    if isinstance(value, str):
+        return _listing_localized_text(value)
+    if not isinstance(value, dict):
+        return ""
+    for field in ("description", "text", "name"):
+        text = _listing_localized_text(value.get(field, ""))
+        if text:
+            return text
+    return ""
+
+
+def _listing_localized_text(value: object) -> str:
+    """Drop Trade's English category hints from an otherwise Japanese label."""
+    text = str(value or "").strip()
+    text = re.sub(
+        r"\[[^\[\]|]+\|([^\[\]]+)\]", lambda match: match.group(1), text,
+    )
+    return re.sub(
+        r"\[[A-Za-z][A-Za-z0-9 _/&'-]*\]", "", text,
+    ).strip()
+
+
+def _listing_mod_tier(value: object, fallback: str = "") -> str:
+    if not isinstance(value, dict):
+        return fallback
+    direct = str(value.get("tier", "")).strip()
+    if direct:
+        return direct
+    tiers = []
+    for row in value.get("mods") or ():
+        if not isinstance(row, dict):
+            continue
+        tier = str(row.get("tier", "")).strip()
+        if tier and tier not in tiers:
+            tiers.append(tier)
+    return " + ".join(tiers) or fallback
+
+
+def listing_item_detail_from_trade_item(item: dict) -> ListingItemDetail:
+    """Shrink a localized Trade fetch item into an immutable display model."""
+    extended = item.get("extended") if isinstance(item.get("extended"), dict) else {}
+    extended_mods = extended.get("mods") if isinstance(extended, dict) else None
+    tier_rows = {}
+    if isinstance(extended_mods, dict):
+        for kind, rows in extended_mods.items():
+            if isinstance(rows, list):
+                tier_rows[str(kind)] = tuple(
+                    str(row.get("tier", "")).strip() if isinstance(row, dict) else ""
+                    for row in rows
+                )
+
+    mod_fields = (
+        ("enchantMods", "enchant"), ("implicitMods", "implicit"),
+        ("fracturedMods", "fractured"), ("explicitMods", "explicit"),
+        ("craftedMods", "crafted"), ("veiledMods", "veiled"),
+        ("runeMods", "rune"), ("desecratedMods", "desecrated"),
+        ("sanctifiedMods", "sanctified"), ("mutatedMods", "mutated"),
+    )
+    mods = []
+    for field, kind in mod_fields:
+        values = tuple(item.get(field) or ())
+        candidates = tier_rows.get(kind, ())
+        safe_tiers = candidates if len(candidates) == len(values) else ()
+        for index, value in enumerate(values):
+            text = _listing_mod_text(value)
+            if not text:
+                continue
+            fallback = safe_tiers[index] if safe_tiers else ""
+            mods.append(ListingItemMod(
+                text, kind, _listing_mod_tier(value, fallback),
+            ))
+
+    sockets = []
+    for socket in item.get("sockets") or ():
+        if not isinstance(socket, dict):
+            continue
+        sockets.append((
+            str(socket.get("sColour", "")).strip(),
+            int(socket.get("group", 0) or 0),
+        ))
+
+    states = []
+    for field, label in (
+        ("corrupted", "コラプト"), ("mirrored", "ミラー化"),
+        ("split", "分割"), ("synthesised", "シンセサイズ"),
+        ("foilVariation", "フォイル"),
+    ):
+        if item.get(field):
+            states.append(label)
+    if item.get("identified") is False:
+        states.append("未鑑定")
+
+    return ListingItemDetail(
+        name=str(item.get("name", "")).strip(),
+        base_type=str(item.get("baseType") or item.get("typeLine") or "").strip(),
+        frame_type=int(item.get("frameType", 0) or 0),
+        icon_url=str(item.get("icon", "")).strip(),
+        properties=_listing_value_lines(item.get("properties")),
+        requirements=_listing_value_lines(item.get("requirements")),
+        sockets=tuple(sockets), mods=tuple(mods), states=tuple(states),
+    )
+
+
+@dataclass(frozen=True)
 class PriceListing:
     amount: float
     currency: str
@@ -856,6 +998,7 @@ class PriceListing:
     stack_size: int | None = None
     listed_times: int = 1
     pricing_method: str = "face_to_face"
+    item_detail: ListingItemDetail | None = None
 
 
 @dataclass(frozen=True)
@@ -922,6 +1065,8 @@ class PriceResult:
     # PoE2の手動追加取得でだけ使う。PoE1は従来どおり空のまま。
     next_result_ids: tuple[str, ...] = ()
     fetched_count: int = 0
+    # WebView2の同一セッションで取得したread-only検索結果かどうか。
+    authenticated: bool = False
 
     def median_by_currency(self) -> dict[str, float]:
         grouped: dict[str, list[float]] = {}
@@ -961,9 +1106,9 @@ def _group_price_listings(listings: list[PriceListing]) -> tuple[PriceListing, .
 def apply_search_range(
     filters: tuple[TradeStatFilter, ...], percent: float,
     item: ParsedItem | None = None, *, poe2_rules: bool = False,
-    preset: str = PRESET_FINISHED,
+    preset: str = PRESET_FINISHED, tier_minimum: bool = False,
 ) -> tuple[TradeStatFilter, ...]:
-    """検索値をAwakenedの共通幅設定で再計算する（0～50%）。"""
+    """検索値を共通幅、またはPoE2の同一Tier境界で再計算する。"""
     if item is not None and item.rarity.casefold() in {"magic", "マジック"} and (
         "mirrored" in item.flags
         or "corrupted" in item.flags
@@ -1013,6 +1158,14 @@ def apply_search_range(
             continue
         api_value = row.read_value
         row_percent = percent
+        use_tier_minimum = bool(
+            tier_minimum
+            and poe2_rules
+            and row.kind not in {"property", "pseudo"}
+            and row.tier is not None
+            and row.roll_min is not None
+            and row.roll_max is not None
+        )
         if poe2_rules:
             perfect_roll = (
                 row.roll_min is not None
@@ -1047,6 +1200,16 @@ def apply_search_range(
                 or selected_perfect_roll
             ):
                 row_percent = 0
+                use_tier_minimum = False
+        if use_tier_minimum:
+            minimum = row.min_value
+            maximum = row.max_value
+            if row.better == -1 and maximum is not None:
+                maximum = max(row.roll_min, row.roll_max)
+            elif minimum is not None:
+                minimum = min(row.roll_min, row.roll_max)
+            adjusted.append(replace(row, min_value=minimum, max_value=maximum))
+            continue
         if unique_item and row.roll_min is not None and row.roll_max is not None:
             delta = abs(row.roll_max - row.roll_min) * row_percent
         else:
@@ -1175,10 +1338,12 @@ def _cached_request_json(
     payload: dict | None = None,
     *,
     prevent_queue: bool = False,
+    cancelled: Callable[[], bool] | None = None,
 ) -> tuple[dict, object, bool]:
+    _raise_if_trade_cancelled(cancelled)
     key = json.dumps([url, payload], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     while True:
-        _raise_if_trade_cancelled()
+        _raise_if_trade_cancelled(cancelled)
         with _trade_pending_lock:
             cached = _trade_response_cache.get(key)
             if cached is not None:
@@ -1188,11 +1353,11 @@ def _cached_request_json(
                 future = _trade_pending_requests[key] = Future()
                 break
         try:
-            if _trade_search_cancel.get() is None:
+            if _trade_search_cancel.get() is None and cancelled is None:
                 data, headers = pending.result()
             else:
                 while True:
-                    _raise_if_trade_cancelled()
+                    _raise_if_trade_cancelled(cancelled)
                     try:
                         data, headers = pending.result(timeout=0.05)
                     except FutureTimeout:
@@ -1205,12 +1370,15 @@ def _cached_request_json(
         except TradeSearchCancelled:
             # The leader may have been replaced before sending. A current
             # follower can take over once the cancelled entry is removed.
-            _raise_if_trade_cancelled()
+            _raise_if_trade_cancelled(cancelled)
 
     try:
         if prevent_queue:
             _prevent_trade_queue(url)
-        data, headers = _request_json(url, payload)
+        if cancelled is None:
+            data, headers = _request_json(url, payload)
+        else:
+            data, headers = _request_json(url, payload, cancelled=cancelled)
         _trade_response_cache.set(key, (data, headers))
     except BaseException as exc:
         with _trade_pending_lock:
@@ -1226,6 +1394,7 @@ def _cached_request_json(
 
 def _reserve_trade_send_slot(
     limiter: _TradeRateLimiter | None, endpoint: str | None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> _TradeReservation | None:
     if limiter is None or endpoint is None:
         _raise_if_trade_cancelled()
@@ -1233,6 +1402,7 @@ def _reserve_trade_send_slot(
 
     wait_logged = False
     while True:
+        _raise_if_trade_cancelled(cancelled)
         # Capture the notification before checking quota so a state change
         # between the check and the wait cannot be lost.
         changed = limiter._traffic.changed
@@ -1242,6 +1412,8 @@ def _reserve_trade_send_slot(
         if result is not None and not wait_logged:
             _trade_log(f"rate limit wait: endpoint={endpoint} seconds={result:.3f}")
             wait_logged = True
+        if cancelled is not None:
+            result = min(0.05, result) if result is not None else 0.05
         _wait_for_trade_quota_change(changed, result)
 
 
@@ -1270,7 +1442,13 @@ def _trade_retry_after(headers: object) -> int:
         return 0
 
 
-def _request_json(url: str, payload: dict | None = None) -> tuple[dict, object]:
+def _request_json(
+    url: str,
+    payload: dict | None = None,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> tuple[dict, object]:
+    _raise_if_trade_cancelled(cancelled)
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     if data is not None:
@@ -1288,10 +1466,10 @@ def _request_json(url: str, payload: dict | None = None) -> tuple[dict, object]:
     # are never duplicated.
     for attempt in range(1, TRADE_READ_TIMEOUT_MAX_ATTEMPTS + 1):
         timeout = urllib3.Timeout(total=TRADE_REQUEST_TIMEOUT_SECONDS)
-        reservation = _reserve_trade_send_slot(rate_limiter, rate_endpoint)
+        reservation = _reserve_trade_send_slot(rate_limiter, rate_endpoint, cancelled)
         started = time.monotonic()
         try:
-            _raise_if_trade_cancelled()
+            _raise_if_trade_cancelled(cancelled)
         except TradeSearchCancelled:
             if reservation is not None:
                 rate_limiter.release(reservation)
@@ -5412,7 +5590,9 @@ def search_prices(
     performance_trace: SearchPerformanceTrace | None = None,
     partial_result_callback: Callable[[PriceResult], None] | None = None,
     chart_area_exact: bool = True,
+    cancelled: Callable[[], bool] | None = None,
 ) -> PriceResult:
+    _raise_if_trade_cancelled(cancelled)
     if performance_trace is not None:
         performance_trace.mark("trade_worker_started")
     league = league or active_pc_league()
@@ -5462,9 +5642,13 @@ def search_prices(
     _trade_log_payload(payload)
     if performance_trace is not None:
         performance_trace.mark("trade_search_request_started")
+    request_options = {"prevent_queue": True}
+    if cancelled is not None:
+        request_options["cancelled"] = cancelled
     search, headers, search_cached = _cached_request_json(
-        search_url, payload, prevent_queue=True,
+        search_url, payload, **request_options,
     )
+    _raise_if_trade_cancelled(cancelled)
     query_id = str(search.get("id", ""))
     ids = list(search.get("result", ()))
     if performance_trace is not None:
@@ -5482,6 +5666,7 @@ def search_prices(
     fetch_cached = False
     fetched_count = 0
     while fetched_count < min(len(ids), 20):
+        _raise_if_trade_cancelled(cancelled)
         block_number = fetched_count // 10 + 1
         fetch_ids = ",".join(ids[fetched_count:fetched_count + 10])
         fetch_url = f"{api_root}/fetch/{fetch_ids}?query={quote(query_id)}"
@@ -5495,7 +5680,9 @@ def search_prices(
                 block=block_number,
                 first_candidate=fetched_count + 1,
             )
-        fetched, _, block_cached = _cached_request_json(fetch_url)
+        fetch_options = {"cancelled": cancelled} if cancelled is not None else {}
+        fetched, _, block_cached = _cached_request_json(fetch_url, **fetch_options)
+        _raise_if_trade_cancelled(cancelled)
         if performance_trace is not None:
             performance_trace.mark(
                 "trade_fetch_response",
@@ -5554,6 +5741,7 @@ def search_prices(
             and fetched_count == 10
             and len(ids) > fetched_count
         ):
+            _raise_if_trade_cancelled(cancelled)
             rate_limit = headers.get("X-Rate-Limit-Ip-State", "") if headers else ""
             partial_result_callback(PriceResult(
                 league, query_id, len(ids), tuple(grouped), rate_limit,

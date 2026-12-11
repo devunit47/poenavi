@@ -77,6 +77,11 @@ from src.utils.global_hotkeys import (
 from src.utils.log_path_detector import fill_missing_client_log_paths
 from src.utils.poe_version_data import POE1, POE2
 from src.utils.stash_tab_scroll import StashTabScrollController
+from src.utils.window_focus import get_next_visible_window_after
+from src.ui.window_flags import (
+    TopmostModeController,
+    _with_optional_always_on_top,
+)
 from src.version import with_fork_label
 
 
@@ -339,6 +344,7 @@ class PoetoreModeWindow(QMainWindow):
         self._update_check_timer.start()
         self._hideout_notification = None
         self._build_tray_icon()
+        self._topmost_controller = TopmostModeController(self)
         self._apply_window_settings()
         QTimer.singleShot(0, self, self._apply_startup_position)
 
@@ -356,13 +362,20 @@ class PoetoreModeWindow(QMainWindow):
             self._ensure_heist_curio_controller().warm_up()
 
         QTimer.singleShot(0, self, self.refresh_currency_rate)
-        self._prepare_poetore_window()
+        self._prepare_poetore_window(prewarm=False)
         self._apply_obs_streaming_mode()
         self._map_mod_manager_timer = QTimer(self)
         self._map_mod_manager_timer.setSingleShot(True)
         self._map_mod_manager_timer.timeout.connect(self._ensure_map_mod_manager_dialog)
         if is_feature_supported(MAP_CHECK, self.poe_version):
             self._map_mod_manager_timer.start(1000)
+
+    def _start_metadata_prewarm(self):
+        if getattr(self, "_session_closed", False):
+            return
+        from src.poetore.prewarm import start_search_metadata_prewarm
+
+        start_search_metadata_prewarm(self.poe_version)
 
     @staticmethod
     def _asset_path(filename):
@@ -400,8 +413,8 @@ class PoetoreModeWindow(QMainWindow):
     def minimize_to_tray(self):
         """設定とトレイの利用可否に応じて最小化する。"""
         if (
-            not QSystemTrayIcon.isSystemTrayAvailable()
-            or self.config.get("minimize_behavior") == "taskbar"
+            self.config.get("minimize_behavior") == "taskbar"
+            or not QSystemTrayIcon.isSystemTrayAvailable()
         ):
             self.showMinimized()
             return
@@ -672,7 +685,15 @@ class PoetoreModeWindow(QMainWindow):
     def showEvent(self, event):
         super().showEvent(event)
         # The appearance fitter can enlarge controls as their font is polished.
-        QTimer.singleShot(0, self, self._refresh_screen_geometry)
+        if hasattr(self, "title_bar"):
+            QTimer.singleShot(0, self, self._refresh_screen_geometry)
+        controller = getattr(self, "_topmost_controller", None)
+        if controller is not None:
+            controller.configure()
+        if getattr(self, "_metadata_prewarm_scheduled", False):
+            return
+        self._metadata_prewarm_scheduled = True
+        QTimer.singleShot(250, self, self._start_metadata_prewarm)
 
     def event(self, event):
         if event.type() == QEvent.DevicePixelRatioChange and hasattr(self, "_screen_geometry_timer"):
@@ -700,13 +721,17 @@ class PoetoreModeWindow(QMainWindow):
         self.setWindowOpacity(
             max(0.05, min(1.0, int(self.config.get("window_opacity", 100)) / 100))
         )
-        flags = Qt.Window | Qt.FramelessWindowHint
-        if self.config.get("always_on_top", True):
-            flags |= Qt.WindowStaysOnTopHint
+        flags = _with_optional_always_on_top(
+            Qt.Window | Qt.FramelessWindowHint,
+            self,
+        )
         was_visible = self.isVisible()
         self.setWindowFlags(flags)
         if was_visible:
             self.show()
+        controller = getattr(self, "_topmost_controller", None)
+        if controller is not None:
+            controller.configure()
         if self._memo_dialog is not None:
             self._memo_dialog.apply_opacity(
                 self.config.get("window_opacity", 100),
@@ -910,7 +935,15 @@ class PoetoreModeWindow(QMainWindow):
 
     def _poetore_poe_target(self):
         window = getattr(self, "_poetore_window", None)
-        return getattr(window, "_poe_window_hwnd", None) if window is not None else None
+        saved = getattr(window, "_poe_window_hwnd", None) if window is not None else None
+        if saved:
+            return saved
+        result_hwnd = getattr(self, "_poetore_result_hwnd", None)
+        if result_hwnd:
+            return get_next_visible_window_after(
+                result_hwnd, skip_current_process=True,
+            )
+        return None
 
     def _update_capture_hotkey_warning(self):
         hotkeys = self.config.get("hotkeys", {})
@@ -1329,7 +1362,7 @@ class PoetoreModeWindow(QMainWindow):
         if self._map_check_window is not None:
             self._map_check_window.reload_config(self.config.get("map_check", {}))
 
-    def _prepare_poetore_window(self):
+    def _prepare_poetore_window(self, *, prewarm=True):
         """Build the search panel after startup without issuing Trade requests."""
         if not is_feature_supported(
             POETORE, self.poe_version,
@@ -1337,7 +1370,7 @@ class PoetoreModeWindow(QMainWindow):
             return None
         from src.poetore.ui import prepare_poetore_window
 
-        return prepare_poetore_window(self)
+        return prepare_poetore_window(self, prewarm=prewarm)
 
     def _apply_obs_streaming_mode(self):
         window = getattr(self, "_poetore_window", None)
@@ -1387,6 +1420,9 @@ class PoetoreModeWindow(QMainWindow):
             for name, default in PoetoreModeWindow.MODE_ACTION_DEFAULTS.items()
             if is_feature_hotkey_supported(name, self.poe_version)
         }
+        active_hotkeys["poetore_close"] = configured_hotkeys.get(
+            "poetore_close", "alt+w"
+        )
         active_hotkeys[action] = hotkey
         active_hotkeys.update(custom_command_hotkeys(self.config.get("custom_commands", [])))
         duplicate = next(
@@ -1399,6 +1435,7 @@ class PoetoreModeWindow(QMainWindow):
                 "exit": "キャラクター選択へ戻る", "monastery": "修道院へ移動",
                 "poetore_capture": "ぽえとれ検索（操作モード）",
                 "poetore_auto_hide": "ぽえとれ検索（AUTO-HIDE）",
+                "poetore_close": "ぽえとれを閉じる",
                 "expedition_reward_ocr": "エクスペ報酬チェック",
                 "desecration_tier_ocr": "アビス冒涜Modティアチェック",
                 "map_check": "Map Modチェック", "cheat_sheets_toggle": "Cheat sheets表示",
@@ -1482,6 +1519,9 @@ class PoetoreModeWindow(QMainWindow):
             for name, default in self.MODE_ACTION_DEFAULTS.items()
             if is_feature_hotkey_supported(name, self.poe_version)
         }
+        active_hotkeys["poetore_close"] = configured_hotkeys.get(
+            "poetore_close", "alt+w"
+        )
         active_hotkeys["heist_curio_ocr"] = hotkey
         active_hotkeys.update(
             custom_command_hotkeys(self.config.get("custom_commands", []))
@@ -1501,6 +1541,7 @@ class PoetoreModeWindow(QMainWindow):
                 "monastery": "修道院へ移動",
                 "poetore_capture": "ぽえとれ検索（操作モード）",
                 "poetore_auto_hide": "ぽえとれ検索（AUTO-HIDE）",
+                "poetore_close": "ぽえとれを閉じる",
                 "heist_curio_ocr": "ハイスト報酬OCR",
                 "map_check": "Map Modチェック",
                 "cheat_sheets_toggle": "Cheat sheets表示",
@@ -1773,6 +1814,9 @@ class PoetoreModeWindow(QMainWindow):
             return
         self._session_closed = True
         logger = logging.getLogger(__name__)
+        controller = getattr(self, "_topmost_controller", None)
+        if controller is not None:
+            controller.stop()
         if self._startup_position_applied:
             try:
                 geometry = self.normalGeometry() if self.isMinimized() else self.geometry()

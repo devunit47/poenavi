@@ -59,7 +59,17 @@ from src.ui.custom_command_settings import custom_command_hotkeys, normalized_cu
 from src.utils.log_path_detector import fill_missing_client_log_paths
 from src.utils.performance_metrics import measure
 from src.utils.zone_lookup import get_zone_info, get_level_advice
+from src.utils.poe2_act2_levels import (
+    resolve_poe2_act2_area_level,
+    resolve_poe2_act2_next_route,
+)
 from src.utils.guide_data import load_guide_data, get_zone_guide, get_zone_guide_level, format_guide_html, get_mini_navi_content
+from src.utils.poe2_act5_fallback import (
+    POE2_ACT5_UNKNOWN_START_GUIDE_ID,
+    POE2_ACT5_UNKNOWN_START_OBJECTIVE_TITLE,
+    should_capture_act5_unknown_start,
+    should_use_act5_unknown_guide,
+)
 from src.utils.poe_version_data import POE1, POE2, get_lap_labels, get_poe_label, get_timer_filename, get_progress_flags_filename
 from src.utils.feature_support import (
     GEM_SHOP_SEARCH,
@@ -106,11 +116,10 @@ from src.ui.act4_checklist import (
 )
 from src.ui.search_paste_dialog import SearchStringPasteTestDialog
 from src.ui.window_flags import (
-    _is_always_on_top_enabled,
-    _is_mini_always_on_top_enabled,
+    TopmostModeController,
     _with_optional_always_on_top,
-    _with_optional_mini_always_on_top,
     mini_topmost_mode_from_config,
+    topmost_mode_from_config,
 )
 from src.ui.window_geometry import (
     fit_saved_window_geometry,
@@ -539,6 +548,7 @@ class MainWindow(QMainWindow):
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
         
+        self._topmost_controller = TopmostModeController(self)
         self._apply_window_flags()
         self.setAttribute(Qt.WA_TranslucentBackground)
         
@@ -683,6 +693,7 @@ class MainWindow(QMainWindow):
         self.current_zone = ""
         self._current_zone_id = None
         self._current_zone_name = ""
+        self._active_guide_preview_id = None
         self._current_area_note = ""
         self._current_poelab_type = None
         with measure("startup data load"):
@@ -743,6 +754,7 @@ class MainWindow(QMainWindow):
         self.log_watcher.set_poe_version(self.poe_version)
         self._normal_log_poll_interval_ms = self.log_watcher.poll_interval_ms
         self.log_watcher.actual_zone_entered.connect(self._on_actual_zone_entered_for_auto_start)
+        self.log_watcher.scene_source_entered.connect(self._on_scene_source_for_auto_start)
         self.log_watcher.zone_entered.connect(self.on_zone_entered)
         self.log_watcher.level_up.connect(self.on_level_up)
         self.log_watcher.kitava_defeated.connect(self.on_kitava_defeated)
@@ -786,7 +798,9 @@ class MainWindow(QMainWindow):
         self._ef_resize_start_geo = None
         self._ef_resize_start_pos = None
         self._main_window_initialized = True
-        self._prepare_poetore_window()
+        # 初回利用時にウィンドウ構築まで重ならないよう窓だけ準備し、
+        # 検索データの先読みはぽえとれを初めて使う時まで遅らせる。
+        self._prepare_poetore_window(prewarm=False)
 
     def _connect_update_controller(self):
         """Connect handlers used after the startup update gate."""
@@ -2851,7 +2865,7 @@ class MainWindow(QMainWindow):
     def _can_set_timer_ready(self):
         watcher = getattr(self, "log_watcher", None)
         return (
-            self.poe_version == POE1
+            self.poe_version in (POE1, POE2)
             and not self.is_running
             and not self._has_timer_record()
             and watcher is not None
@@ -2862,7 +2876,7 @@ class MainWindow(QMainWindow):
         """Ready開始または既存記録の注意表示を行えるか。"""
         watcher = getattr(self, "log_watcher", None)
         return (
-            self.poe_version == POE1
+            self.poe_version in (POE1, POE2)
             and not self.is_running
             and watcher is not None
             and watcher.is_active
@@ -2878,9 +2892,8 @@ class MainWindow(QMainWindow):
         self.ready_btn.setStyleSheet(self._ready_button_style())
         self.ready_btn.setEnabled(self.timer_ready or self._can_use_ready_button())
         if self.timer_ready:
-            tooltip = "黄昏の岸辺への入場を待機中（クリックで解除）"
-        elif self.poe_version != POE1:
-            tooltip = "Ready自動開始はPoE1専用です"
+            target = "川岸への移動" if self.poe_version == POE2 else "黄昏の岸辺への入場"
+            tooltip = f"{target}を待機中（クリックで解除）"
         elif self.is_running or self._has_timer_record():
             tooltip = "ReadyにするにはタイマーをResetしてください"
         else:
@@ -2907,16 +2920,28 @@ class MainWindow(QMainWindow):
 
     def _on_actual_zone_entered_for_auto_start(self, zone_name: str):
         """LiveSplit準拠: 明示的な黄昏の岸辺入場ログで一度だけ開始する。"""
-        if not self.timer_ready:
+        if not self.timer_ready or self.poe_version != POE1:
             return
+        self._start_timer_from_ready_zone(
+            zone_name,
+            {"黄昏の岸辺", "The Twilight Strand"},
+        )
+
+    def _on_scene_source_for_auto_start(self, zone_name: str):
+        """PoE2: 川岸のSet Sourceログで一度だけ開始する。"""
+        if not self.timer_ready or self.poe_version != POE2:
+            return
+        self._start_timer_from_ready_zone(zone_name, {"川岸", "The Riverbank"})
+
+    def _start_timer_from_ready_zone(self, zone_name: str, target_zones: set[str]):
         if (
             self._restoring
-            or self.poe_version != POE1
+            or self.is_running
             or self._has_timer_record()
         ):
             self._set_timer_ready(False)
             return
-        if zone_name not in ("黄昏の岸辺", "The Twilight Strand"):
+        if zone_name not in target_zones:
             return
         # zone_enteredの通常処理より先に呼ばれるため、開始区間を前エリアにしない。
         self.current_zone = zone_name
@@ -2934,6 +2959,7 @@ class MainWindow(QMainWindow):
         self._set_part2(False)
         # 訪問回数リセット
         self.zone_visit_counts = {}
+        self._last_voicevox_guide_key = None
         self.visit_override = None
         self._update_visit_btn()
         # マップクリア
@@ -3420,13 +3446,6 @@ class MainWindow(QMainWindow):
                 key_name = _hotkey_key_name(key)
                 if key_name is None:
                     return
-                if is_internal_key_input():
-                    triggered_combos.clear()
-                    return
-                if _gem_shop_hotkey_matches(self._gem_shop_search_key, key_name):
-                    if gem_shop_press_accepted:
-                        self.hotkey_signal.emit("gem_shop_search_released")
-                        gem_shop_press_accepted = False
                 if key_name in {"alt", "alt_l", "alt_r", "alt_gr"}:
                     pressed_modifiers.discard("alt")
                     normalized_key = "alt"
@@ -3439,6 +3458,13 @@ class MainWindow(QMainWindow):
                 else:
                     normalized_key = key_name
                 pressed_keys.discard(normalized_key)
+                if is_internal_key_input():
+                    triggered_combos.clear()
+                    return
+                if _gem_shop_hotkey_matches(self._gem_shop_search_key, key_name):
+                    if gem_shop_press_accepted:
+                        self.hotkey_signal.emit("gem_shop_search_released")
+                        gem_shop_press_accepted = False
                 for combo, pending in tuple(pending_poetore_releases.items()):
                     required_keys, action = pending
                     hold_key_released = (
@@ -3468,7 +3494,15 @@ class MainWindow(QMainWindow):
 
     def _poetore_poe_target(self):
         window = getattr(self, "_poetore_window", None)
-        return getattr(window, "_poe_window_hwnd", None) if window is not None else None
+        saved = getattr(window, "_poe_window_hwnd", None) if window is not None else None
+        if saved:
+            return saved
+        result_hwnd = getattr(self, "_poetore_result_hwnd", None)
+        if result_hwnd:
+            return get_next_visible_window_after(
+                result_hwnd, skip_current_process=True,
+            )
+        return None
 
     def handle_hotkey(self, command):
         if getattr(self, "_session_closed", False) is True:
@@ -3964,6 +3998,7 @@ class MainWindow(QMainWindow):
             self.progress_flags
             or self.zone_visit_counts
             or getattr(self, "_last_visit_key", None)
+            or getattr(self, "_poe2_act5_unknown_start_zone", None)
             or getattr(self, "_in_act10", False)
             or getattr(self, "part2_mode", False)
         )
@@ -3988,6 +4023,49 @@ class MainWindow(QMainWindow):
             return
         self._last_log_zone = zone_name
         self._save_progress_flags()
+
+    def _capture_poe2_act5_unknown_start(
+        self, zone_name: str, zone_id: str | None
+    ) -> bool:
+        """Act 4直後の最初の対象未登録エリアを1回だけ保存する。"""
+        anchor_name = getattr(self, "_last_log_zone", None)
+        anchor_zone_id = self._get_zone_id(anchor_name) if anchor_name else None
+        if not should_capture_act5_unknown_start(
+            poe_version=self.poe_version,
+            zone_name=zone_name,
+            zone_id=zone_id,
+            is_town=self._is_town_zone(zone_name),
+            act4_cleared="act4_tavakai_dead" in self.progress_flags,
+            last_known_zone_id=anchor_zone_id,
+            captured_zone_name=getattr(
+                self, "_poe2_act5_unknown_start_zone", None
+            ),
+        ):
+            return False
+        self._poe2_act5_unknown_start_zone = zone_name
+        self._save_progress_flags()
+        print(f"[INFO] PoE2 Act5開始候補を確定: {zone_name}")
+        return True
+
+    def _uses_poe2_act5_unknown_start_guide(
+        self, zone_name: str, zone_id: str | None
+    ) -> bool:
+        captured_zone_name = getattr(
+            self, "_poe2_act5_unknown_start_zone", None
+        )
+        if (
+            self.poe_version != POE2
+            or zone_id is not None
+            or not captured_zone_name
+        ):
+            return False
+        return should_use_act5_unknown_guide(
+            poe_version=self.poe_version,
+            zone_name=zone_name,
+            zone_id=zone_id,
+            is_town=self._is_town_zone(zone_name),
+            captured_zone_name=captured_zone_name,
+        )
 
     def _handle_historical_progress_check_result(self, payload):
         if getattr(self, "_session_closed", False):
@@ -4076,6 +4154,8 @@ class MainWindow(QMainWindow):
         self._refresh_gem_shop_search_preview()
 
     def on_zone_entered(self, zone_name: str, actual_entry: bool = True):
+        if actual_entry:
+            self._active_guide_preview_id = None
         with measure("zone update"):
             return self._handle_zone_entered(zone_name, actual_entry)
 
@@ -4167,6 +4247,8 @@ class MainWindow(QMainWindow):
         
         # zone_id検索
         zone_id = self._get_zone_id(zone_name)
+        if actual_entry:
+            self._capture_poe2_act5_unknown_start(zone_name, zone_id)
 
         # Lab処理: 志す者の広場に入場 → Labフラグ設定
         _lab_zone_ids = {"act4_area3", "act8_area2", "act10_area8"}
@@ -4363,8 +4445,11 @@ class MainWindow(QMainWindow):
                 # ガイドデータにレベル上書きがある場合はそちらを優先
                 monster_lv = guide_level
         
-        # 表示用レベル決定: monster_levels優先、なければzone_data
-        display_lv = monster_lv if monster_lv else zone_level
+        # 表示用レベル決定: Act2動的レベル → monster_levels → zone_data
+        display_lv = self._resolve_campaign_zone_level(
+            zone_id,
+            monster_lv if monster_lv else zone_level,
+        )
         is_town_zone = self._is_town_zone(zone_name)
         
         if is_town_zone:
@@ -4382,6 +4467,8 @@ class MainWindow(QMainWindow):
             self.zone_label.setText(f"📍 {display_zone_name}")
             if act_name:
                 self.advice_label.setText("（エリアレベルは攻略順で変動するため固定表示なし）")
+            elif self._uses_poe2_act5_unknown_start_guide(zone_name, zone_id):
+                self.advice_label.setText("Act 5開始候補 — 暫定ガイド")
             else:
                 self.advice_label.setText("（適正レベル未登録エリア）")
             self.advice_label.setStyleSheet(f"color: #888888; font-size: {theme_font_size(12)}px;")
@@ -4405,6 +4492,17 @@ class MainWindow(QMainWindow):
         else:
             status = "🟡 ペナなし"
         return {"player_level": player_level, "enemy_level": int(enemy_level), "status": status}
+
+    def _resolve_campaign_zone_level(self, zone_id: str | None, fallback_level: int | None) -> int | None:
+        """キャンペーン進行で変動するレベルを解決し、対象外では既定値を返す。"""
+        if self.poe_version == POE2:
+            dynamic_level = resolve_poe2_act2_area_level(
+                zone_id,
+                getattr(self, "zone_visit_counts", {}),
+            )
+            if dynamic_level is not None:
+                return dynamic_level
+        return fallback_level
 
     def _voicevox_config(self) -> dict:
         config = self.config.get("voicevox", {})
@@ -4477,12 +4575,43 @@ class MainWindow(QMainWindow):
                 guide_level = get_zone_guide_level(self.guide_data, zone_id, visit=effective_visit, config=self.config)
                 if guide_level:
                     exp_level = guide_level
+            exp_level = self._resolve_campaign_zone_level(zone_id, exp_level)
+        uses_act5_unknown_guide = not zone_id and (
+            self._uses_poe2_act5_unknown_start_guide(zone_name, zone_id)
+            or getattr(self, "_active_guide_preview_id", None)
+            == POE2_ACT5_UNKNOWN_START_GUIDE_ID
+        )
         if zone_id:
-            guide = get_zone_guide(self.guide_data, zone_id, visit=effective_visit, config=self.config, active_flags=self.progress_flags)
+            act2_next_route = resolve_poe2_act2_next_route(
+                zone_id, getattr(self, "zone_visit_counts", {}),
+            )
+            guide = get_zone_guide(
+                self.guide_data,
+                zone_id,
+                visit=effective_visit,
+                config=self.config,
+                active_flags=self.progress_flags,
+                act2_next_route=act2_next_route,
+            )
+        elif uses_act5_unknown_guide:
+            guide = get_zone_guide(
+                self.guide_data,
+                POE2_ACT5_UNKNOWN_START_GUIDE_ID,
+                visit=1,
+                config=self.config,
+                active_flags=self.progress_flags,
+            )
         else:
             guide = None
 
-        voicevox_key = self._poe2_voicevox_guide_key(zone_name, zone_id, guide)
+        voicevox_zone_id = (
+            POE2_ACT5_UNKNOWN_START_GUIDE_ID
+            if uses_act5_unknown_guide
+            else zone_id
+        )
+        voicevox_key = self._poe2_voicevox_guide_key(
+            zone_name, voicevox_zone_id, guide
+        )
         previous_voicevox_key = getattr(self, "_last_voicevox_guide_key", None)
         should_process_voicevox = self._restoring or zone_changed or voice_text_changed
         if should_process_voicevox:
@@ -4494,13 +4623,20 @@ class MainWindow(QMainWindow):
                 guide,
                 font_size=self.guide_font_size,
                 show_direction=(self.poe_version == POE1),
+                objective_title=(
+                    POE2_ACT5_UNKNOWN_START_OBJECTIVE_TITLE
+                    if uses_act5_unknown_guide
+                    else "目標"
+                ),
             )
             self.guide_text_label.setText(html)
             self.guide_text_label.setStyleSheet(f"color: {theme_color('overlay_text', '#dddddd')}; font-size: {theme_font_size(self.guide_font_size)}px; background: transparent;")
+            # 通常の再訪では同じ案内を繰り返さず、進行で本文が変わった時だけ読む。
             if (
                 not self._restoring
                 and (zone_changed or voice_text_changed)
                 and voicevox_key != previous_voicevox_key
+                and (effective_visit <= 1 or voice_text_changed)
             ):
                 self._speak_poe2_guide(guide)
             if hasattr(self, "mini_navi_overlay"):
@@ -4574,7 +4710,7 @@ class MainWindow(QMainWindow):
         zone_id = "act10_area11"
         self.current_zone = zone_name
         self.zone_label.setText("📍 Act 10 — 渇望の祭壇")
-        self.advice_label.setText("🎉 Act10クリア — クリア後ガイドを表示中")
+        self.advice_label.setText("🎉 Act10クリア！おつかれさまでした")
         self.advice_label.setStyleSheet(f"color: #ffd700; font-size: {theme_font_size(12)}px;")
         self._update_guide_and_map(zone_name, zone_id, 1, zone_changed=True)
 
@@ -4602,6 +4738,11 @@ class MainWindow(QMainWindow):
         }
         data["last_log_zone"] = getattr(self, "_last_log_zone", None)
         if self.poe_version == POE2:
+            act5_start_zone = getattr(
+                self, "_poe2_act5_unknown_start_zone", None
+            )
+            if act5_start_zone:
+                data["act5_unknown_start_zone"] = act5_start_zone
             state = getattr(self, "act4_checklist_state", Act4ChecklistState())
             data["act4_checklist"] = state.to_dict()
         with open(path, 'w', encoding='utf-8') as f:
@@ -4613,6 +4754,8 @@ class MainWindow(QMainWindow):
         self.zone_visit_counts = {}
         self._last_visit_key = None
         self._visited_town = False
+        self._last_voicevox_guide_key = None
+        self._poe2_act5_unknown_start_zone = None
         self.act4_checklist_state = Act4ChecklistState()
         checklist = getattr(self, "act4_checklist_window", None)
         if checklist is not None:
@@ -4625,6 +4768,8 @@ class MainWindow(QMainWindow):
         self._last_visit_key = None
         self._visited_town = False
         self._last_log_zone = None
+        self._last_voicevox_guide_key = None
+        self._poe2_act5_unknown_start_zone = None
         self.act4_checklist_state = Act4ChecklistState()
         path = self._progress_flags_path()
         if not path or not os.path.exists(path):
@@ -4640,6 +4785,12 @@ class MainWindow(QMainWindow):
             last_log_zone = data.get('last_log_zone')
             self._last_log_zone = last_log_zone if isinstance(last_log_zone, str) else None
             if self.poe_version == POE2:
+                act5_start_zone = data.get("act5_unknown_start_zone")
+                self._poe2_act5_unknown_start_zone = (
+                    act5_start_zone
+                    if isinstance(act5_start_zone, str) and act5_start_zone.strip()
+                    else None
+                )
                 self.act4_checklist_state = Act4ChecklistState.from_dict(
                     data.get("act4_checklist")
                 )
@@ -4650,6 +4801,7 @@ class MainWindow(QMainWindow):
             self._last_visit_key = None
             self._visited_town = False
             self._last_log_zone = None
+            self._poe2_act5_unknown_start_zone = None
             self.act4_checklist_state = Act4ChecklistState()
 
     def set_progress_flag(self, flag_name: str, enabled: bool = True):
@@ -4659,6 +4811,9 @@ class MainWindow(QMainWindow):
         previous_guide = get_zone_guide(
             self.guide_data, zone_id, visit=visit_num,
             config=self.config, active_flags=self.progress_flags,
+            act2_next_route=resolve_poe2_act2_next_route(
+                zone_id, getattr(self, "zone_visit_counts", {}),
+            ),
         ) if zone_id else None
         previous_voice_text = guide_to_speech_text(previous_guide)
         changed = False
@@ -4676,6 +4831,9 @@ class MainWindow(QMainWindow):
             next_guide = get_zone_guide(
                 self.guide_data, zone_id, visit=visit_num,
                 config=self.config, active_flags=self.progress_flags,
+                act2_next_route=resolve_poe2_act2_next_route(
+                    zone_id, getattr(self, "zone_visit_counts", {}),
+                ),
             ) if zone_id else None
             next_voice_text = guide_to_speech_text(next_guide)
             self._update_guide_and_map(
@@ -4895,13 +5053,13 @@ class MainWindow(QMainWindow):
 
         return show_poetore_window(self)
 
-    def _prepare_poetore_window(self):
-        """Build poetore after startup without showing it or accessing Trade API."""
+    def _prepare_poetore_window(self, *, prewarm=True):
+        """Build poetore without showing it or accessing Trade API."""
         if not self._is_poetore_available():
             return None
         from src.poetore.ui import prepare_poetore_window
 
-        return prepare_poetore_window(self)
+        return prepare_poetore_window(self, prewarm=prewarm)
 
     def capture_poetore_item(self, auto_hide=False):
         """設定済みホットキーからぽえとれを開き、PoE上のアイテムを自動取得する。"""
@@ -5021,6 +5179,7 @@ class MainWindow(QMainWindow):
                 dialog
             ),
             guide_progress_reset_callback=self._reset_guide_progress_from_settings,
+            guide_preview_callback=self._preview_guide_from_settings,
         )
         settings_accepted = dialog.exec()
         if settings_accepted:
@@ -5028,7 +5187,7 @@ class MainWindow(QMainWindow):
             # 設定保存
             previous_config = deepcopy(self.config)
             previous_timer_size_setting = self.config.get("timer_size", "large")
-            previous_always_on_top = self.config.get("always_on_top", True)
+            previous_topmost_mode = topmost_mode_from_config(self.config)
             previous_mini_topmost_mode = mini_topmost_mode_from_config(self.config)
             new_settings = dialog.get_settings()
             self.config.update(new_settings)
@@ -5087,7 +5246,7 @@ class MainWindow(QMainWindow):
             ):
                 return
             self._refresh_gem_shop_search_preview()
-            if self.config.get("always_on_top", True) != previous_always_on_top:
+            if topmost_mode_from_config(self.config) != previous_topmost_mode:
                 self._apply_window_flags()
             
             hotkey_settings_changed = (
@@ -5228,7 +5387,7 @@ class MainWindow(QMainWindow):
                 window_locked_changed
                 or window_opacity_changed
                 or text_opacity_changed
-                or self.config.get("always_on_top", True) != previous_always_on_top
+                or topmost_mode_from_config(self.config) != previous_topmost_mode
             ):
                 self._apply_detached_panel_window_settings()
             # メモダイアログにも透過率を反映
@@ -5254,6 +5413,36 @@ class MainWindow(QMainWindow):
             zone_id = self._get_zone_id(self.current_zone)
             visit_num = self.zone_visit_counts.get(self.current_zone, 1)
             self._update_guide_and_map(self.current_zone, zone_id, visit_num)
+
+    def _preview_guide_from_settings(
+        self, guide_id: str, display_name: str
+    ) -> None:
+        """設定で編集したガイドを進行状態へ保存せず本体に表示する。"""
+        if (
+            self.poe_version != POE2
+            or guide_id != POE2_ACT5_UNKNOWN_START_GUIDE_ID
+        ):
+            return
+        self.guide_data = load_guide_data(self.poe_version)
+        self._active_guide_preview_id = guide_id
+        self.zone_label.setText(f"📍 {display_name}")
+        self.advice_label.setText("プレビュー表示 — ゲーム進行には影響しません")
+        self.advice_label.setStyleSheet(
+            "color: #ffc832; font-size: 12px;"
+        )
+        if not self.guide_expanded:
+            self.guide_expanded = True
+            self._apply_guide_visibility()
+            self._refresh_mini_navi_toggle()
+        self._update_guide_and_map(
+            display_name,
+            None,
+            1,
+            zone_changed=False,
+        )
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
 
     def _apply_mini_navi_related_settings(self, previous_topmost_mode: str):
         """みになび系の設定を、必要な時だけネイティブ再生成して反映する。"""
@@ -5382,8 +5571,8 @@ class MainWindow(QMainWindow):
     def minimize_main_window(self):
         """設定とトレイの利用可否に応じて本体だけを最小化する。"""
         if (
-            not QSystemTrayIcon.isSystemTrayAvailable()
-            or self.config.get("minimize_behavior") == "taskbar"
+            self.config.get("minimize_behavior") == "taskbar"
+            or not QSystemTrayIcon.isSystemTrayAvailable()
         ):
             self.showMinimized()
             return
@@ -5459,9 +5648,15 @@ class MainWindow(QMainWindow):
         self.setWindowFlags(self._main_window_flags())
         if was_visible:
             self.show()
+        controller = getattr(self, "_topmost_controller", None)
+        if controller is not None:
+            controller.configure()
             
     def showEvent(self, event):
         super().showEvent(event)
+        controller = getattr(self, "_topmost_controller", None)
+        if controller is not None:
+            controller.configure()
         if not getattr(self, "_main_window_initialized", False):
             return
         if not getattr(self, "_initial_positioned", False):
@@ -5609,6 +5804,9 @@ class MainWindow(QMainWindow):
             except Exception:
                 logger.exception("タイマー状態を保存できませんでした")
 
+        controller = getattr(self, "_topmost_controller", None)
+        if controller is not None:
+            controller.stop()
         # 起動時アップデートでは、保存済みジオメトリを復元する前の仮サイズ
         # (420x1200) のまま終了する。初期化・初期配置が完了した通常終了時だけ
         # 位置とサイズを保存し、ユーザー設定を仮サイズで上書きしない。

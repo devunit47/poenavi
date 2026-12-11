@@ -26,7 +26,8 @@ class ConfigManager:
     # the PoE-version-scoped Currency Exchange rate-pair lists. Schema 20 adds
     # the opt-in PoETore hideout-stay notification settings. Schema 21 replaces
     # the two Heist OCR actions with one opt-in manual-selection action.
-    CURRENT_SCHEMA_VERSION = 23
+    # The fork already used schema 23 before the shared topmost mode.
+    CURRENT_SCHEMA_VERSION = 24
     POE1_ROUTE_ACT3_DEFAULT = "library_detour"
     POE1_ROUTE_ACT8_DEFAULT = "standard"
     POE1_ROUTE_ACT3_OLD_DEFAULT = "library_detour"
@@ -610,6 +611,8 @@ class ConfigManager:
                 hotkeys["heist_curio_ocr"] = "alt+e"
             migrated["hotkeys"] = hotkeys
 
+        cls._normalize_topmost_mode(migrated)
+
         # Missing keys mean first use and receive the initial pair. Explicit
         # empty lists are retained so deleting every row survives a restart.
         ensure_rate_pair_config(migrated)
@@ -657,7 +660,7 @@ class ConfigManager:
 
     @classmethod
     def _merge_config(cls, raw_config):
-        raw_config = cls._normalize_appearance_fields(raw_config)
+        raw_config = cls._normalize_config_fields(raw_config)
         default_config = cls._load_default_config_template()
         migrated = cls._migrate_config(cls._deep_merge(default_config, raw_config))
         if "area_note_migration_notice_shown" not in raw_config:
@@ -746,7 +749,7 @@ class ConfigManager:
 
     @classmethod
     def save_config(cls, config):
-        config = cls._normalize_appearance_fields(config)
+        config = cls._normalize_config_fields(config)
         default_config = cls._load_default_config_template()
         config = cls._migrate_config(cls._deep_merge(default_config, config))
         config = cls.migrate_pob_import_data_from_config(config)
@@ -760,10 +763,18 @@ class ConfigManager:
         cls._write_json(config_path, config)
 
     @staticmethod
-    def _normalize_appearance_fields(config):
+    def _normalize_topmost_mode(config):
+        legacy_always_on_top = config.pop("always_on_top", None)
+        if config.get("topmost_mode") not in ("poe_only", "always", "never"):
+            config["topmost_mode"] = "never" if legacy_always_on_top is False else "always"
+
+    @classmethod
+    def _normalize_config_fields(cls, config):
         # Migrate before merging defaults: a saved legacy choice must win over
         # a template colour, while an explicit new override takes precedence.
         config = copy.deepcopy(config)
+        if "always_on_top" in config:
+            cls._normalize_topmost_mode(config)
         if "appearance" in config or "text_color" in config:
             config["appearance"] = normalize_appearance(
                 config.get("appearance"), config.pop("text_color", None),

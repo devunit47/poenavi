@@ -2,6 +2,7 @@
 
 import sys
 from enum import StrEnum
+from time import monotonic
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -174,15 +175,15 @@ class GlobalHotkeyService(QObject):
                 key_name = hotkey_key_name(key)
                 if key_name is None:
                     return
-                if is_internal_key_input():
-                    triggered_combos.clear()
-                    return
                 modifier = self._modifier_name(key_name)
                 if modifier:
                     pressed_modifiers.discard(key_name)
                     if any(self._modifier_name(name) == modifier for name in pressed_modifiers):
                         return
                 pressed_keys.discard(modifier or key_name)
+                if is_internal_key_input():
+                    triggered_combos.clear()
+                    return
                 for combo, required_keys in tuple(pending_releases.items()):
                     action = self._hotkey_map.get(combo) or "poetore_capture"
                     hold_key_released = (
@@ -268,6 +269,8 @@ class ForegroundSuppressedHotkeyService(QObject):
         allow_unmodified=False,
         platform=None,
         poll_interval_ms=100,
+        stale_release_seconds=2.0,
+        clock=None,
         parent=None,
     ):
         super().__init__(parent)
@@ -282,6 +285,8 @@ class ForegroundSuppressedHotkeyService(QObject):
         self._allow_unmodified = allow_unmodified
         self._platform = sys.platform if platform is None else platform
         self._poll_interval_ms = poll_interval_ms
+        self._stale_release_seconds = max(0.0, float(stale_release_seconds))
+        self._clock = clock or monotonic
         self._native_hook = None
         self._sm = StateMachine(
             "suppressed hotkey", SuppressedHotkeyState.STOPPED,
@@ -290,9 +295,14 @@ class ForegroundSuppressedHotkeyService(QObject):
         self._foreground_timer = QTimer(self)
         self._foreground_timer.setInterval(self._poll_interval_ms)
         self._foreground_timer.timeout.connect(self._refresh_foreground_context)
+        self._waiting_for_release_since = 0.0
         self._pending_focus_target = None
         self._foreground_context = ForegroundContext.OUTSIDE
+        self._pending_result_hwnd = None
         self._cached_focus_target = None
+        self._cached_result_hwnd = None
+        self._last_poe_hwnd = None
+        self._stopping_hook = None
         self._native_pressed.connect(self._on_native_pressed)
         self._native_released.connect(self._on_native_released)
 
@@ -336,8 +346,13 @@ class ForegroundSuppressedHotkeyService(QObject):
     def stop(self):
         self._sm.transition(SuppressedHotkeyState.STOPPED, allow_same=True)
         self._foreground_timer.stop()
+        self._waiting_for_release_since = 0.0
         self._pending_focus_target = None
+        self._pending_result_hwnd = None
+        self._cached_result_hwnd = None
+        self._last_poe_hwnd = None
         self._unregister()
+        self._drain_stopping_hook(timeout=1.0)
 
     def refresh(self):
         """Restart only when the native hook thread has actually stopped."""
@@ -346,7 +361,39 @@ class ForegroundSuppressedHotkeyService(QObject):
         if not self.is_registered:
             self._register()
 
+    @staticmethod
+    def _stop_hook_safely(hook, *, timeout: float | None = None):
+        try:
+            if timeout is not None:
+                try:
+                    hook.stop(timeout=timeout)
+                except TypeError:
+                    hook.stop()
+            else:
+                hook.stop()
+        except Exception:
+            pass
+
+    def _drain_stopping_hook(self, *, timeout: float = 0.0) -> bool:
+        hook = self._stopping_hook
+        if hook is None:
+            return True
+        self._stop_hook_safely(hook, timeout=timeout)
+        if getattr(hook, "has_live_thread", False):
+            return False
+        self._stopping_hook = None
+        return True
+
     def _register(self):
+        self._sm.transition(SuppressedHotkeyState.ARMED, allow_same=True)
+        self._waiting_for_release_since = 0.0
+        self._pending_focus_target = None
+        self._pending_result_hwnd = None
+        if self._native_hook is not None:
+            self._unregister()
+        if not self._drain_stopping_hook(timeout=0.0):
+            return
+        hook = None
         try:
             factory = self._native_hook_factory
             if factory is None:
@@ -364,6 +411,10 @@ class ForegroundSuppressedHotkeyService(QObject):
             record_hotkey_event("registered", hotkey=self._hotkey)
         except Exception as exc:
             self._native_hook = None
+            if hook is not None:
+                self._stop_hook_safely(hook, timeout=0.2)
+                if getattr(hook, "has_live_thread", False):
+                    self._stopping_hook = hook
             record_hotkey_event("registration_failed", hotkey=self._hotkey, error=str(exc))
             print(f"Failed to register suppressed hotkey {self._hotkey}: {exc}")
 
@@ -376,6 +427,8 @@ class ForegroundSuppressedHotkeyService(QObject):
             hook.stop()
         except Exception as exc:
             print(f"Failed to unregister suppressed hotkey {self._hotkey}: {exc}")
+        if getattr(hook, "has_live_thread", False):
+            self._stopping_hook = hook
 
     def _should_suppress_native_event(self):
         """Called in the hook thread; only read precomputed state."""
@@ -397,30 +450,62 @@ class ForegroundSuppressedHotkeyService(QObject):
             self._native_released.emit()
 
     def _on_native_pressed(self):
-        if self.state is not SuppressedHotkeyState.ARMED:
+        if not self.is_running:
             return
+        now = self._clock()
+        if self._waiting_for_release:
+            if now - self._waiting_for_release_since < self._stale_release_seconds:
+                return
+            record_hotkey_event("stale_release_recovered", hotkey=self._hotkey)
         context = self._foreground_context
         record_hotkey_event("pressed", hotkey=self._hotkey, context=context)
+        self._waiting_for_release_since = now
         self._pending_focus_target = (
             self._cached_focus_target if context is ForegroundContext.RESULT else None
         )
-        self._sm.transition(SuppressedHotkeyState.AWAITING_RELEASE)
+        self._pending_result_hwnd = (
+            self._cached_result_hwnd if context is ForegroundContext.RESULT else None
+        )
+        self._sm.transition(SuppressedHotkeyState.AWAITING_RELEASE, allow_same=True)
 
     def _on_native_released(self):
         if not self._waiting_for_release:
             return
         self._sm.transition(SuppressedHotkeyState.ARMED)
+        self._waiting_for_release_since = 0.0
         focus_target = self._pending_focus_target
+        result_hwnd = self._pending_result_hwnd
         self._pending_focus_target = None
-        if self._action == "poetore_capture":
-            # A previous copy can activate the result window while the keys are held.
+        self._pending_result_hwnd = None
+        if focus_target is None and self._action == "poetore_capture":
+            # An earlier capture can activate its own result while the keys are held.
             self._refresh_foreground_context()
             if self._foreground_context is ForegroundContext.OUTSIDE:
                 return
             focus_target = self._cached_focus_target
-        if focus_target is not None and not self._focus_target(focus_target):
-            record_hotkey_event("focus_failed", hotkey=self._hotkey)
-            return
+            result_hwnd = self._cached_result_hwnd
+        if focus_target is not None:
+            current_foreground = self._foreground_getter()
+            still_same_result = (
+                result_hwnd is not None
+                and current_foreground == result_hwnd
+                and self._result_window_checker is not None
+                and bool(self._result_window_checker(current_foreground))
+            )
+            poe_still_valid = bool(self._poe_window_checker(focus_target))
+            if not (still_same_result and poe_still_valid):
+                record_hotkey_event(
+                    "focus_skipped",
+                    hotkey=self._hotkey,
+                    same_result=still_same_result,
+                    poe_valid=poe_still_valid,
+                )
+                self._refresh_foreground_context()
+                return
+            if not self._focus_target(focus_target):
+                record_hotkey_event("focus_failed", hotkey=self._hotkey)
+                return
+            self._refresh_foreground_context()
         record_hotkey_event("dispatched", hotkey=self._hotkey)
         self.command.emit(self._action)
         self.command.emit(f"{self._action}_released")
@@ -429,20 +514,30 @@ class ForegroundSuppressedHotkeyService(QObject):
         """Resolve the active app outside the low-level keyboard-hook callback."""
         context = ForegroundContext.OUTSIDE
         focus_target = None
+        result_hwnd = None
         try:
             foreground = self._foreground_getter()
             if foreground and self._poe_window_checker(foreground):
                 context = ForegroundContext.POE
+                self._last_poe_hwnd = foreground
             elif (
                 foreground
                 and self._result_window_checker is not None
                 and self._result_window_checker(foreground)
-                and self._poe_target_getter is not None
             ):
-                candidate = self._poe_target_getter()
+                candidate = (
+                    self._poe_target_getter()
+                    if self._poe_target_getter is not None
+                    else None
+                )
+                if not (candidate and self._poe_window_checker(candidate)):
+                    candidate = self._last_poe_hwnd
                 if candidate and self._poe_window_checker(candidate):
                     context = ForegroundContext.RESULT
                     focus_target = candidate
+                    result_hwnd = foreground
+                elif self._last_poe_hwnd is not None:
+                    self._last_poe_hwnd = None
         except Exception as exc:
             record_hotkey_event("context_check_failed", error=str(exc))
         changed = (
@@ -451,6 +546,7 @@ class ForegroundSuppressedHotkeyService(QObject):
         )
         self._foreground_context = context
         self._cached_focus_target = focus_target
+        self._cached_result_hwnd = result_hwnd
         if changed:
             record_hotkey_event(
                 "context_changed", context=context,

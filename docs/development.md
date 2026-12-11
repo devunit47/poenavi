@@ -15,6 +15,9 @@ PoENavi本体の正式リリースは、必ず次の順序で行います。
 Workflowも、タグのcommitが`main`から到達できない場合は成果物生成前に停止します。
 高精度OCRパックは専用の手動Workflowと`ndlocr-pack-*`タグで管理し、この本体
 リリース手順とは分離します。
+WebView2認証検索ヘルパーも専用の手動Workflowと`webview2-helper-*`タグで管理し、
+本体リリースとは分離します。専用パックは既存Releaseを上書きせず、ZIPとSHA-256を
+Pre-releaseとして公開します。
 
 ## Windowsビルド・OCR検証の入口
 
@@ -48,6 +51,17 @@ POENAVI_USER_DATA_DIR=%~dp0.dev-user-data
 
 この場合、開発用の設定はアプリフォルダ内の `.dev-user-data\config.json` に保存されます。
 Windows全体の環境変数として `POENAVI_USER_DATA_DIR` を恒久追加する必要はありません。
+
+## PoE2 Act 2の分岐ガイド
+
+ケス・マストドン・タイタンの各終端ガイドは、専用の永続フラグを増やさず、
+既存の`zone_visit_counts`にある3終端エリアの訪問状況から次の案内先を導出します。
+各zone直下の`act2_route_guides`へ、`keth`、`mastodon`、`titan`、`onward`のうち
+その終端から到達し得る3キーを差分保存し、未設定項目は`default`ガイドを継承します。
+
+`run_dev.bat`で起動した設定画面の「エリア情報」では、埋葬された神殿、骨の穴、
+タイタンの洞窟の行にだけ「分岐ガイド」ボタンが表示されます。各ボタンの3タブから、
+本文、要約、みにナビ本文、読み上げ文を編集できます。
 
 
 ## 配布用の初期設定テンプレート

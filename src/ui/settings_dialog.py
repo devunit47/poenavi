@@ -33,7 +33,25 @@ from src.ui.dialog_theme import (
     build_dialog_stylesheet,
 )
 from src.utils.zone_data_poe2 import DEFAULT_ZONE_DATA_POE2
-from src.utils.guide_data import load_guide_data, save_guide_data, get_visit_guide_for_edit, set_visit_guide_for_edit
+from src.utils.guide_data import (
+    LEAGUE_BONUS_REWARD_LABEL,
+    get_act2_route_guides_for_edit,
+    get_visit_guide_for_edit,
+    load_guide_data,
+    normalize_league_bonus_reward,
+    save_guide_data,
+    set_act2_route_guides_for_edit,
+    set_visit_guide_for_edit,
+    set_zone_league_bonus_reward,
+)
+from src.utils.poe2_act2_levels import (
+    ACT2_ROUTE_LABELS,
+    act2_route_guide_options,
+)
+from src.utils.poe2_act5_fallback import (
+    POE2_ACT5_UNKNOWN_START_GUIDE_ID,
+    POE2_ACT5_UNKNOWN_START_OBJECTIVE_TITLE,
+)
 from src.utils.poe_version_data import POE1, POE2, POE_VERSION_ORDER, get_act_list, get_poe_label, get_town_zones
 from src.utils.zone_master_data import load_zone_master_data, save_zone_master_data
 from src.utils.config_manager import ConfigManager
@@ -48,7 +66,11 @@ from src.ui.window_flags import (
     MINI_TOPMOST_ALWAYS,
     MINI_TOPMOST_NEVER,
     MINI_TOPMOST_POE_ONLY,
+    TOPMOST_ALWAYS,
+    TOPMOST_NEVER,
+    TOPMOST_POE_ONLY,
     mini_topmost_mode_from_config,
+    topmost_mode_from_config,
 )
 
 from src.app_mode import POENAVI_MODE, POETORE_MODE, normalize_app_mode, startup_preferences
@@ -657,12 +679,67 @@ class GuideEditorDialog(QDialog):
             
             layout.addWidget(dir_group_box)
         
-        # 目標
-        layout.addWidget(QLabel("📋 目標 / やること"))
+        # 目標。Act5未登録ガイドだけは長文の心得を部分着色できる。
+        self.objective_supports_colors = (
+            self.zone_id == POE2_ACT5_UNKNOWN_START_GUIDE_ID
+        )
+        objective_label = (
+            f"📋 {POE2_ACT5_UNKNOWN_START_OBJECTIVE_TITLE}"
+            if self.objective_supports_colors
+            else "📋 目標 / やること"
+        )
+        layout.addWidget(QLabel(objective_label))
         layout.itemAt(layout.count()-1).widget().setStyleSheet(label_style)
-        self.objective_edit = QTextEdit()
-        self.objective_edit.setPlainText(guide.get("objective", ""))
-        self.objective_edit.setFixedHeight(50)
+        if self.objective_supports_colors:
+            objective_toolbar = QHBoxLayout()
+            objective_toolbar.setSpacing(4)
+            for color_code, color_name in self.COLORS:
+                color_button = QPushButton()
+                color_button.setObjectName(
+                    f"act5ObjectiveColorButton_{color_code[1:]}"
+                )
+                color_button.setFixedSize(22, 22)
+                color_button.setToolTip(f"{color_name} ({color_code})")
+                color_button.setStyleSheet(f"""
+                    QPushButton {{
+                        background: {color_code};
+                        border: 2px solid rgba(255,255,255,0.3);
+                        border-radius: 3px;
+                    }}
+                    QPushButton:hover {{ border: 2px solid #ffffff; }}
+                """)
+                color_button.clicked.connect(
+                    lambda checked=False, color=color_code:
+                    self._apply_color_to(self.objective_edit, color)
+                )
+                objective_toolbar.addWidget(color_button)
+            reset_objective_color = QPushButton("✕")
+            reset_objective_color.setObjectName("act5ObjectiveColorResetButton")
+            reset_objective_color.setFixedSize(22, 22)
+            reset_objective_color.setToolTip("色をリセット")
+            reset_objective_color.setStyleSheet(f"""
+                QPushButton {{
+                    background: rgba(40,40,40,200); color: #888;
+                    border: 1px solid rgba(176,255,123,0.3);
+                    border-radius: 3px; font-size: 11px;
+                }}
+                QPushButton:hover {{ background: rgba(80,80,80,200); }}
+            """)
+            reset_objective_color.clicked.connect(
+                lambda checked=False:
+                self._apply_color_to(self.objective_edit, "#ffffff")
+            )
+            objective_toolbar.addWidget(reset_objective_color)
+            objective_toolbar.addStretch()
+            layout.addLayout(objective_toolbar)
+
+            self.objective_edit = RichTextEdit()
+            self.objective_edit.set_from_html(guide.get("objective", ""))
+            self.objective_edit.setFixedHeight(300)
+        else:
+            self.objective_edit = QTextEdit()
+            self.objective_edit.setPlainText(guide.get("objective", ""))
+            self.objective_edit.setFixedHeight(50)
         self.objective_edit.setStyleSheet(text_style)
         layout.addWidget(self.objective_edit)
         
@@ -1246,7 +1323,11 @@ class GuideEditorDialog(QDialog):
     
     def get_guide(self) -> dict:
         result = {
-            "objective": self.objective_edit.toPlainText().strip(),
+            "objective": (
+                self.objective_edit.to_storage_html()
+                if self.objective_supports_colors
+                else self.objective_edit.toPlainText().strip()
+            ),
             "layout": self.layout_edit.to_storage_html(),
             "tips": self.tips_edit.to_storage_html(),
         }
@@ -1554,18 +1635,268 @@ class GuideSummaryEditorDialog(QDialog):
         return result
 
 
+class Act2RouteGuideEditorDialog(QDialog):
+    """PoE2 Act 2終端エリアの3つの遷移先ガイドをまとめて編集する。"""
+
+    _RICH_FIELDS = (
+        ("layout", "🗺️ レイアウト情報", 125),
+        ("tips", "💡 Tips / 注意点", 90),
+        ("summary", "📝 要約版ガイド", 100),
+    )
+
+    def __init__(
+        self,
+        parent,
+        zone_name: str,
+        zone_id: str,
+        base_guide: dict,
+        route_guides: dict,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle(f"Act2 分岐ガイド編集 — {zone_name}")
+        self.resize(700, 760)
+        self.zone_id = zone_id
+        self.base_guide = deepcopy(base_guide) if isinstance(base_guide, dict) else {}
+        self._existing_route_guides = (
+            deepcopy(route_guides) if isinstance(route_guides, dict) else {}
+        )
+        self.pattern_editors = {}
+        self._normalized_base = self._normalize_guide(self.base_guide)
+
+        layout = QVBoxLayout(self)
+        self.title_label = QLabel(f"Act2 分岐ガイド編集 — {zone_name}")
+        layout.addWidget(self.title_label)
+        self.hint_label = QLabel(
+            "この終端を攻略した後、次に向かう系統ごとの本文・みにナビ・"
+            "読み上げを編集します。未変更項目は通常ガイドを継承します。"
+        )
+        self.hint_label.setWordWrap(True)
+        layout.addWidget(self.hint_label)
+
+        self.tabs = QTabWidget()
+        for route_key in act2_route_guide_options(zone_id):
+            self.tabs.addTab(
+                self._build_pattern_tab(route_key),
+                f"次: {ACT2_ROUTE_LABELS[route_key]}",
+            )
+        layout.addWidget(self.tabs)
+
+        footer = QHBoxLayout()
+        footer.addStretch()
+        self.cancel_button = QPushButton("キャンセル")
+        self.cancel_button.clicked.connect(self.reject)
+        footer.addWidget(self.cancel_button)
+        self.save_button = QPushButton("保存")
+        self.save_button.setDefault(True)
+        self.save_button.clicked.connect(self.accept)
+        footer.addWidget(self.save_button)
+        layout.addLayout(footer)
+
+        _apply_poENavi_editor_theme(
+            self,
+            title_label=self.title_label,
+            cancel_button=self.cancel_button,
+            save_button=self.save_button,
+            muted_labels=(self.hint_label,),
+        )
+
+    @staticmethod
+    def _normalize_rich_text(value) -> str:
+        editor = RichTextEdit()
+        editor.set_from_html(value if isinstance(value, str) else "")
+        result = editor.to_storage_html()
+        editor.deleteLater()
+        return result
+
+    @classmethod
+    def _normalize_guide(cls, guide: dict) -> dict:
+        mini_navi = guide.get("mini_navi", {})
+        if not isinstance(mini_navi, dict):
+            mini_navi = {}
+        return {
+            "objective": str(guide.get("objective", "") or "").strip(),
+            "layout": cls._normalize_rich_text(guide.get("layout", "")),
+            "tips": cls._normalize_rich_text(guide.get("tips", "")),
+            "summary": cls._normalize_rich_text(guide.get("summary", "")),
+            "mini_navi": {
+                "text": cls._normalize_rich_text(mini_navi.get("text", "")),
+                "voice_text": str(mini_navi.get("voice_text", "") or "").strip(),
+            },
+        }
+
+    def _merged_pattern(self, route_key: str) -> dict:
+        result = deepcopy(self.base_guide)
+        override = self._existing_route_guides.get(route_key, {})
+        if not isinstance(override, dict):
+            return result
+        result.update(deepcopy(override))
+        base_mini = self.base_guide.get("mini_navi", {})
+        override_mini = override.get("mini_navi", {})
+        if isinstance(base_mini, dict) and isinstance(override_mini, dict):
+            result["mini_navi"] = {**base_mini, **override_mini}
+        return result
+
+    def _build_pattern_tab(self, route_key: str) -> QWidget:
+        pattern = self._merged_pattern(route_key)
+        mini_navi = pattern.get("mini_navi", {})
+        if not isinstance(mini_navi, dict):
+            mini_navi = {}
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+
+        destination = QLabel(
+            f"次の案内先: {ACT2_ROUTE_LABELS[route_key]}"
+        )
+        destination.setProperty("uiRole", "sectionTitle")
+        body_layout.addWidget(destination)
+
+        body_layout.addWidget(QLabel("📋 目標 / やること"))
+        objective = QTextEdit()
+        objective.setPlainText(pattern.get("objective", ""))
+        objective.setFixedHeight(75)
+        body_layout.addWidget(objective)
+
+        editors = {"objective": objective}
+        for key, label, height in self._RICH_FIELDS:
+            body_layout.addWidget(QLabel(label))
+            editor = RichTextEdit()
+            editor.set_from_html(pattern.get(key, ""))
+            editor.setFixedHeight(height)
+            body_layout.addWidget(editor)
+            editors[key] = editor
+
+        body_layout.addWidget(QLabel("🧭 みにナビ本文"))
+        mini_text = RichTextEdit()
+        mini_text.set_from_html(mini_navi.get("text", ""))
+        mini_text.setFixedHeight(115)
+        body_layout.addWidget(mini_text)
+        editors["mini_text"] = mini_text
+
+        body_layout.addWidget(QLabel("🔊 読み上げ文"))
+        voice_text = QTextEdit()
+        voice_text.setPlainText(mini_navi.get("voice_text", ""))
+        voice_text.setFixedHeight(105)
+        body_layout.addWidget(voice_text)
+        editors["voice_text"] = voice_text
+
+        body_layout.addStretch()
+        scroll.setWidget(body)
+        self.pattern_editors[route_key] = editors
+        return scroll
+
+    def route_guides(self) -> dict:
+        """通常ガイドとの差分だけを、遷移先キーごとに返す。"""
+        result = {}
+        editable_top = {"objective", "layout", "tips", "summary", "mini_navi"}
+        for route_key, editors in self.pattern_editors.items():
+            existing = self._existing_route_guides.get(route_key, {})
+            variant = {
+                key: deepcopy(value)
+                for key, value in existing.items()
+                if key not in editable_top
+            } if isinstance(existing, dict) else {}
+
+            current = {
+                "objective": editors["objective"].toPlainText().strip(),
+                "layout": editors["layout"].to_storage_html(),
+                "tips": editors["tips"].to_storage_html(),
+                "summary": editors["summary"].to_storage_html(),
+            }
+            for key, value in current.items():
+                if value != self._normalized_base[key]:
+                    variant[key] = value
+
+            current_mini = {
+                "text": editors["mini_text"].to_storage_html(),
+                "voice_text": editors["voice_text"].toPlainText().strip(),
+            }
+            base_mini = self._normalized_base["mini_navi"]
+            existing_mini = existing.get("mini_navi", {}) if isinstance(existing, dict) else {}
+            mini_variant = {
+                key: deepcopy(value)
+                for key, value in existing_mini.items()
+                if key not in {"text", "voice_text"}
+            } if isinstance(existing_mini, dict) else {}
+            for key, value in current_mini.items():
+                if value != base_mini[key]:
+                    mini_variant[key] = value
+            if mini_variant:
+                variant["mini_navi"] = mini_variant
+
+            if variant:
+                result[route_key] = variant
+        return result
+
+
+class LeagueBonusRewardEditorDialog(QDialog):
+    """PoE2エリア単位のリーグ固定報酬を編集する。"""
+
+    def __init__(self, parent, zone_name: str, current_reward):
+        super().__init__(parent)
+        self.setWindowTitle(f"固定報酬編集 — {zone_name}")
+        self.resize(520, 190)
+        self.setStyleSheet(Styles.MAIN_WINDOW)
+
+        layout = QVBoxLayout(self)
+        title = QLabel(LEAGUE_BONUS_REWARD_LABEL)
+        title.setStyleSheet(
+            "color:#8ff0b4; font-size:13px; font-weight:bold;"
+        )
+        layout.addWidget(title)
+
+        note = QLabel(
+            "パッチ0.5.4の実績を参考表示します。空欄で保存すると、このエリアでは非表示になります。"
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#aaaaaa; font-size:11px;")
+        layout.addWidget(note)
+
+        reward = normalize_league_bonus_reward(current_reward)
+        self.reward_edit = QLineEdit(reward["text"] if reward else "")
+        self.reward_edit.setObjectName("leagueBonusRewardEdit")
+        self.reward_edit.setPlaceholderText("例: 変成のオーブ")
+        layout.addWidget(self.reward_edit)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel_button = QPushButton("キャンセル")
+        cancel_button.clicked.connect(self.reject)
+        save_button = QPushButton("保存")
+        save_button.setProperty("buttonRole", "primary")
+        save_button.clicked.connect(self.accept)
+        buttons.addWidget(cancel_button)
+        buttons.addWidget(save_button)
+        layout.addLayout(buttons)
+        apply_dialog_theme(self, POENAVI_DIALOG_THEME)
+
+    def reward_text(self) -> str:
+        return self.reward_edit.text().strip()
+
+
 class MiniNaviEditorDialog(QDialog):
     """PoE1／PoE2のガイド構造を共通編集する、みになびダイアログ。"""
 
     COLORS = GuideEditorDialog.COLORS
 
-    def __init__(self, parent, zone_name: str, sections: list[dict], *, show_direction: bool = True):
+    def __init__(
+        self,
+        parent,
+        zone_name: str,
+        sections: list[dict],
+        *,
+        show_direction: bool = True,
+        show_voice_text: bool = False,
+    ):
         super().__init__(parent)
         self.setWindowTitle(f"みになび編集 — {zone_name}")
         self.resize(520, 560)
         self.setStyleSheet(Styles.MAIN_WINDOW)
         self.sections = sections
         self.show_direction = show_direction
+        self.show_voice_text = show_voice_text
         self.section_editors = []
 
         main_layout = QVBoxLayout(self)
@@ -1678,11 +2009,23 @@ class MiniNaviEditorDialog(QDialog):
             layout.addWidget(editor)
             self._update_count(editor, count_label)
 
+            voice_editor = None
+            if self.show_voice_text:
+                voice_label = QLabel("読み上げ文")
+                voice_label.setStyleSheet(label_style)
+                layout.addWidget(voice_label)
+                voice_editor = QTextEdit()
+                voice_editor.setPlainText(mini.get("voice_text", ""))
+                voice_editor.setFixedHeight(75)
+                voice_editor.setStyleSheet(text_style)
+                layout.addWidget(voice_editor)
+
             body_layout.addWidget(box)
             self.section_editors.append({
                 "section": section,
                 "editor": editor,
                 "direction": direction_group,
+                "voice_editor": voice_editor,
             })
 
         body_layout.addStretch()
@@ -1763,15 +2106,23 @@ class MiniNaviEditorDialog(QDialog):
                 continue
             text = item["editor"].to_storage_html()
             existing_mini = guide.get("mini_navi")
+            voice_editor = item.get("voice_editor")
+            replaced_keys = {"text", "direction"}
+            if voice_editor is not None:
+                replaced_keys.add("voice_text")
             preserved_mini = (
                 {
                     key: value
                     for key, value in existing_mini.items()
-                    if key not in {"text", "direction"}
+                    if key not in replaced_keys
                 }
                 if isinstance(existing_mini, dict)
                 else {}
             )
+            if voice_editor is not None:
+                voice_text = voice_editor.toPlainText().strip()
+                if voice_text:
+                    preserved_mini["voice_text"] = voice_text
             if item["direction"] is None:
                 if text:
                     preserved_mini["text"] = text
@@ -1962,6 +2313,7 @@ class SettingsDialog(QDialog):
         current_config=None,
         update_check_callback=None,
         guide_progress_reset_callback=None,
+        guide_preview_callback=None,
     ):
         super().__init__(parent)
         self.setWindowTitle("設定")
@@ -1973,6 +2325,7 @@ class SettingsDialog(QDialog):
         self.current_config = current_config or {}
         self.update_check_callback = update_check_callback
         self.guide_progress_reset_callback = guide_progress_reset_callback
+        self.guide_preview_callback = guide_preview_callback
         self.hotkeys = self.current_config.get("hotkeys", {
             "start_stop": "F7",
             "reset": "F8",
@@ -1985,6 +2338,7 @@ class SettingsDialog(QDialog):
             "search_string_test": "F4",
             "poetore_capture": "alt+d",
             "poetore_auto_hide": "ctrl+d",
+            "poetore_close": "alt+w",
             "map_check": "alt+f",
             "gem_shop_search": "F2",
             "cheat_sheets_toggle": "shift+space",
@@ -2205,6 +2559,14 @@ class SettingsDialog(QDialog):
         )
         poetore_auto_hide_layout.addWidget(self.poetore_auto_hide_btn)
         group_layout.addLayout(poetore_auto_hide_layout)
+
+        poetore_close_layout = QHBoxLayout()
+        poetore_close_layout.addWidget(QLabel("ぽえとれを閉じる:"))
+        self.poetore_close_btn = HotkeyButton(
+            self.hotkeys.get("poetore_close", "alt+w")
+        )
+        poetore_close_layout.addWidget(self.poetore_close_btn)
+        group_layout.addLayout(poetore_close_layout)
 
         self.map_check_row = QWidget()
         map_check_layout = QHBoxLayout(self.map_check_row)
@@ -2521,11 +2883,26 @@ class SettingsDialog(QDialog):
         self.window_lock_check.setChecked(self.current_config.get("window_locked", False))
         window_layout.addWidget(self.window_lock_check)
 
-        # 常に最前面表示
-        self.always_on_top_check = QCheckBox("常に最前面に表示する")
-        Styles.apply_checkbox_style(self.always_on_top_check)
-        self.always_on_top_check.setChecked(self.current_config.get("always_on_top", True))
-        window_layout.addWidget(self.always_on_top_check)
+        topmost_row = QHBoxLayout()
+        topmost_label = QLabel("前面表示:")
+        topmost_label.setStyleSheet(f"color: {theme.text}; font-size: {theme_font_size(12)}px;")
+        topmost_row.addWidget(topmost_label)
+        self.topmost_mode_combo = QComboBox()
+        self.topmost_mode_combo.addItem(
+            "PoEがアクティブな時だけ最前面", TOPMOST_POE_ONLY
+        )
+        self.topmost_mode_combo.addItem("常に最前面", TOPMOST_ALWAYS)
+        self.topmost_mode_combo.addItem("最前面にしない", TOPMOST_NEVER)
+        current_topmost_index = self.topmost_mode_combo.findData(
+            topmost_mode_from_config(self.current_config)
+        )
+        self.topmost_mode_combo.setCurrentIndex(max(0, current_topmost_index))
+        self.topmost_mode_combo.setFixedWidth(250)
+        self.topmost_mode_combo.setStyleSheet(combo_style)
+        topmost_label.setBuddy(self.topmost_mode_combo)
+        topmost_row.addWidget(self.topmost_mode_combo)
+        topmost_row.addStretch()
+        window_layout.addLayout(topmost_row)
 
         minimize_row = QHBoxLayout()
         minimize_label = QLabel("最小化時の動作")
@@ -2621,6 +2998,24 @@ class SettingsDialog(QDialog):
         mini_navi_display_mode_row.addWidget(self.mini_navi_display_mode_combo)
         mini_navi_display_mode_row.addStretch()
         mini_navi_window_layout.addLayout(mini_navi_display_mode_row)
+
+        self._reset_mini_navi_position = False
+        mini_navi_position_row = QHBoxLayout()
+        self.reset_mini_navi_position_button = QPushButton("みになび位置をリセット")
+        self.reset_mini_navi_position_button.setToolTip(
+            "標準・コンパクト両方の保存位置を消し、次回表示時に既定位置へ戻します"
+        )
+        self.reset_mini_navi_position_button.clicked.connect(
+            self._mark_mini_navi_position_for_reset
+        )
+        self.mini_navi_position_reset_note = QLabel("")
+        self.mini_navi_position_reset_note.setStyleSheet(
+            f"color: {theme.muted_text}; font-size: 12px;"
+        )
+        mini_navi_position_row.addWidget(self.reset_mini_navi_position_button)
+        mini_navi_position_row.addWidget(self.mini_navi_position_reset_note)
+        mini_navi_position_row.addStretch()
+        mini_navi_window_layout.addLayout(mini_navi_position_row)
 
         mini_navi_font_size = int(mini_navi_config.get("font_size", 15)) if isinstance(mini_navi_config, dict) else 15
         mini_navi_font_row = QHBoxLayout()
@@ -2990,7 +3385,11 @@ class SettingsDialog(QDialog):
                     })
 
             dialog = MiniNaviEditorDialog(
-                self, f"{zone_name} ({zone_id})", sections, show_direction=False,
+                self,
+                f"{zone_name} ({zone_id})",
+                sections,
+                show_direction=False,
+                show_voice_text=True,
             )
             if dialog.exec():
                 dialog.apply_to_sections()
@@ -3112,6 +3511,60 @@ class SettingsDialog(QDialog):
                         visit=section["visit"],
                         route=section["route"],
                     )
+            self._save_edited_guide_data()
+
+    def _open_league_bonus_reward_editor(
+        self, name_edit: QLineEdit, zone_id: str = ""
+    ):
+        """PoE2のエリア単位固定報酬だけを編集して即時保存する。"""
+        zone_name = name_edit.text().strip()
+        if (
+            self.poe_version != POE2
+            or not zone_name
+            or not zone_id.startswith("poe2_")
+        ):
+            return
+        entry = self.guide_data.get(zone_id, {})
+        current_reward = (
+            entry.get("league_bonus_reward") if isinstance(entry, dict) else None
+        )
+        dialog = LeagueBonusRewardEditorDialog(
+            self, f"{zone_name} ({zone_id})", current_reward,
+        )
+        if dialog.exec():
+            set_zone_league_bonus_reward(
+                self.guide_data, zone_id, dialog.reward_text(),
+            )
+            self._save_edited_guide_data()
+
+    def _open_act2_route_guide_editor(
+        self, name_edit: QLineEdit, zone_id: str = ""
+    ):
+        """PoE2 Act 2終端エリアの3パターン分岐ガイドを編集する。"""
+        zone_name = name_edit.text().strip()
+        if (
+            self.poe_version != POE2
+            or not zone_name
+            or not act2_route_guide_options(zone_id)
+        ):
+            return
+        entry = self.guide_data.get(zone_id, {})
+        if not isinstance(entry, dict):
+            entry = {}
+        base_guide = entry.get("default", entry)
+        if not isinstance(base_guide, dict):
+            base_guide = {}
+        dialog = Act2RouteGuideEditorDialog(
+            self,
+            f"{zone_name} ({zone_id})",
+            zone_id,
+            base_guide,
+            get_act2_route_guides_for_edit(self.guide_data, zone_id),
+        )
+        if dialog.exec():
+            set_act2_route_guides_for_edit(
+                self.guide_data, zone_id, dialog.route_guides(),
+            )
             self._save_edited_guide_data()
 
     def _add_zone_row(self, act_name, act_layout, act_widgets):
@@ -3238,7 +3691,12 @@ class SettingsDialog(QDialog):
             guide_v2 = dialog.get_guide_v2()
             if is_poe2_zone:
                 if any(v for v in guide.values()) or guide_v2:
-                    entry = {"default": guide, "flags": {}}
+                    entry = {
+                        key: deepcopy(value)
+                        for key, value in raw_entry.items()
+                        if key not in {"default", "flags"}
+                    }
+                    entry.update({"default": guide, "flags": {}})
                     for existing_flag_key, existing_flag_guide in flag_guides.items():
                         entry["flags"][existing_flag_key] = existing_flag_guide
                     if dialog.primary_flag_key:
@@ -3313,6 +3771,67 @@ class SettingsDialog(QDialog):
                         child.widget().deleteLater()
 
         self.zone_spinboxes = {}
+        if self.poe_version == POE2 and _guide_dev_editor_enabled(
+            self.poe_version, POE2_ACT5_UNKNOWN_START_GUIDE_ID
+        ):
+            special_group = QGroupBox("Act 5（未登録エリア用）")
+            special_layout = QVBoxLayout(special_group)
+            special_layout.setSpacing(2)
+            special_row = QHBoxLayout()
+            special_row.setSpacing(5)
+
+            special_name = QLineEdit("Act5開始（最初の未登録エリア）")
+            special_name.setReadOnly(True)
+            special_name.setFixedWidth(260)
+            special_name.setToolTip(
+                "Act4クリア後に開始候補を検知し、以後の未登録Act5/6エリアへ表示します"
+            )
+            special_row.addWidget(special_name)
+
+            guide_button = QPushButton("ガイド編集")
+            guide_button.setObjectName(
+                f"guideEditButton_{POE2_ACT5_UNKNOWN_START_GUIDE_ID}"
+            )
+            guide_button.setToolTip("Act5開始時の暫定ガイドを編集")
+            guide_button.setFixedWidth(90)
+            guide_button.setStyleSheet(Styles.BUTTON)
+            guide_button.clicked.connect(
+                lambda checked=False, editor=special_name:
+                self._open_guide_editor(
+                    editor, POE2_ACT5_UNKNOWN_START_GUIDE_ID
+                )
+            )
+            special_row.addWidget(guide_button)
+
+            mini_navi_button = QPushButton("みになび編集")
+            mini_navi_button.setObjectName(
+                f"miniNaviEditButton_{POE2_ACT5_UNKNOWN_START_GUIDE_ID}"
+            )
+            mini_navi_button.setToolTip("Act5開始時のみになび・読み上げを編集")
+            mini_navi_button.setFixedWidth(100)
+            mini_navi_button.setStyleSheet(Styles.BUTTON)
+            mini_navi_button.clicked.connect(
+                lambda checked=False, editor=special_name:
+                self._open_mini_navi_editor(
+                    editor, POE2_ACT5_UNKNOWN_START_GUIDE_ID
+                )
+            )
+            special_row.addWidget(mini_navi_button)
+
+            preview_button = QPushButton("本体でプレビュー")
+            preview_button.setObjectName("act5UnknownGuidePreviewButton")
+            preview_button.setToolTip(
+                "設定画面を閉じ、ぽえなび本体へ一時表示します"
+            )
+            preview_button.setFixedWidth(125)
+            preview_button.setStyleSheet(Styles.BUTTON)
+            preview_button.setEnabled(callable(self.guide_preview_callback))
+            preview_button.clicked.connect(self._preview_act5_unknown_guide)
+            special_row.addWidget(preview_button)
+            special_row.addStretch()
+            special_layout.addLayout(special_row)
+            self.zone_scroll_inner.addWidget(special_group)
+
         for act_name in get_act_list(self.poe_version):
             if self.poe_version == POE2 and act_name == "クリア":
                 continue
@@ -3395,6 +3914,36 @@ class SettingsDialog(QDialog):
                     )
                     row.addWidget(mini_navi_button)
 
+                    if self.poe_version == POE2:
+                        if act2_route_guide_options(zone_id):
+                            route_guide_button = QPushButton("分岐ガイド")
+                            route_guide_button.setObjectName(
+                                f"act2RouteGuideButton_{zone_id}"
+                            )
+                            route_guide_button.setToolTip(
+                                "攻略順に応じた3パターンのガイドを編集"
+                            )
+                            route_guide_button.setFixedWidth(90)
+                            route_guide_button.setStyleSheet(Styles.BUTTON)
+                            route_guide_button.clicked.connect(
+                                lambda checked=False, editor=name_edit, zid=zone_id:
+                                self._open_act2_route_guide_editor(editor, zid)
+                            )
+                            row.addWidget(route_guide_button)
+
+                        reward_button = QPushButton("固定報酬")
+                        reward_button.setObjectName(
+                            f"leagueBonusRewardButton_{zone_id}"
+                        )
+                        reward_button.setToolTip("リーグ固定報酬を編集")
+                        reward_button.setFixedWidth(85)
+                        reward_button.setStyleSheet(Styles.BUTTON)
+                        reward_button.clicked.connect(
+                            lambda checked=False, editor=name_edit, zid=zone_id:
+                            self._open_league_bonus_reward_editor(editor, zid)
+                        )
+                        row.addWidget(reward_button)
+
                 row.addStretch()
                 act_layout.addLayout(row)
                 act_widgets.append((name_edit, zone_id))
@@ -3421,6 +3970,17 @@ class SettingsDialog(QDialog):
         if hasattr(self, "theme"):
             self._clear_legacy_control_styles(self.zone_scroll_widget)
         fit_theme_fixed_geometry(self.zone_scroll_widget)
+
+    def _preview_act5_unknown_guide(self):
+        """開発用の暫定ガイドを、本体へ進行非保存で一時表示する。"""
+        callback = self.guide_preview_callback
+        if not callable(callback):
+            return
+        self.reject()
+        callback(
+            POE2_ACT5_UNKNOWN_START_GUIDE_ID,
+            "Act 5開始（プレビュー）",
+        )
 
     def _open_area_note_editor(self, zone_id: str, zone_name: str):
         """設定画面から任意エリアのエリアメモを編集して即時保存する。"""
@@ -3480,6 +4040,7 @@ class SettingsDialog(QDialog):
             "search_string_test": self.search_string_test_btn.key_text,
             "poetore_capture": self.poetore_capture_btn.key_text,
             "poetore_auto_hide": self.poetore_auto_hide_btn.key_text,
+            "poetore_close": self.poetore_close_btn.key_text,
             "map_check": self.map_check_btn.key_text,
             "gem_shop_search": self.gem_shop_search_btn.key_text,
             "cheat_sheets_toggle": self.cheat_sheets_toggle_btn.key_text,
@@ -3503,6 +4064,7 @@ class SettingsDialog(QDialog):
                 "search_string_test": "検索文字列の貼り付け",
                 "poetore_capture": "ぽえとれ検索（操作モード）",
                 "poetore_auto_hide": "ぽえとれ検索（AUTO-HIDE）",
+                "poetore_close": "ぽえとれを閉じる",
                 "map_check": "Map Modチェック",
                 "gem_shop_search": "ジェムショップ検索",
                 "cheat_sheets_toggle": "Cheat sheets表示",
@@ -3514,6 +4076,11 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "ホットキー重複", f"同じキーが複数の操作に設定されています。\n\n{details}")
             return
         super().accept()
+
+    def _mark_mini_navi_position_for_reset(self):
+        self._reset_mini_navi_position = True
+        self.mini_navi_position_reset_note.setText("保存時にリセットします")
+        self.reset_mini_navi_position_button.setEnabled(False)
 
     def get_settings(self):
         self._save_current_zone_ui_to_memory()
@@ -3542,6 +4109,9 @@ class SettingsDialog(QDialog):
         mini_navi_overlay_config["topmost_mode"] = self.mini_navi_topmost_mode_combo.currentData()
         mini_navi_overlay_config.pop("always_on_top", None)
         mini_navi_overlay_config["fade_enabled"] = self.mini_navi_fade_enabled_cb.isChecked()
+        if self._reset_mini_navi_position:
+            mini_navi_overlay_config.pop("position", None)
+            mini_navi_overlay_config.pop("compact_geometry", None)
         startup_config = self.current_config.get("startup")
         startup_config = dict(startup_config) if isinstance(startup_config, dict) else {}
         selected_app_mode = next(
@@ -3586,6 +4156,7 @@ class SettingsDialog(QDialog):
                 "search_string_test": self.search_string_test_btn.key_text,
                 "poetore_capture": self.poetore_capture_btn.key_text,
                 "poetore_auto_hide": self.poetore_auto_hide_btn.key_text,
+                "poetore_close": self.poetore_close_btn.key_text,
                 "map_check": self.map_check_btn.key_text,
                 "gem_shop_search": self.gem_shop_search_btn.key_text,
                 "cheat_sheets_toggle": self.cheat_sheets_toggle_btn.key_text,
@@ -3610,7 +4181,7 @@ class SettingsDialog(QDialog):
             "window_opacity": self.opacity_slider.value(),
             "text_opacity": self.text_opacity_slider.value(),
             "window_locked": self.window_lock_check.isChecked(),
-            "always_on_top": self.always_on_top_check.isChecked(),
+            "topmost_mode": self.topmost_mode_combo.currentData(),
             "display_monitor": self.monitor_combo.currentData(),
             "snap_to_right_edge": self.snap_right_edge_cb.isChecked(),
             "reset_window_position_on_startup": (

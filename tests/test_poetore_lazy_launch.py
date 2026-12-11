@@ -1,6 +1,8 @@
+import ast
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from src.ui.main_window import MainWindow
@@ -34,8 +36,34 @@ class PoetoreLazyLaunchTest(unittest.TestCase):
                 ):
                     MainWindow._prepare_poetore_window(window)
                     MainWindow.open_poetore(window)
-                prepare_window.assert_called_once_with(window)
+                prepare_window.assert_called_once_with(window, prewarm=True)
                 show_window.assert_called_once_with(window)
+
+    def test_main_window_initialization_prepares_poetore_without_prewarming(self):
+        source = Path("src/ui/main_window.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        main_window = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "MainWindow"
+        )
+        initializer = next(
+            node for node in main_window.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_initialize"
+        )
+        prepare_calls = [
+            node for node in ast.walk(initializer)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_prepare_poetore_window"
+        ]
+
+        self.assertEqual(len(prepare_calls), 1)
+        prewarm = next(
+            keyword.value for keyword in prepare_calls[0].keywords
+            if keyword.arg == "prewarm"
+        )
+        self.assertIsInstance(prewarm, ast.Constant)
+        self.assertIs(prewarm.value, False)
 
     def test_capture_poetore_item_starts_capture(self):
         for version in (None, POE2):
@@ -86,6 +114,21 @@ class PoetoreLazyLaunchTest(unittest.TestCase):
         poetore_window.capture_from_poe.assert_called_once_with(
             trace, auto_hide=True, capture_hotkey="ctrl+d",
         )
+
+    def test_poe2_opens_prepares_and_captures_poetore(self):
+        window = MainWindow.__new__(MainWindow)
+        window.poe_version = POE2
+        window.config = {"poe_version": POE2}
+
+        with patch("src.poetore.ui.show_poetore_window") as show_window, patch(
+            "src.poetore.ui.prepare_poetore_window"
+        ) as prepare_window:
+            MainWindow.open_poetore(window)
+            MainWindow._prepare_poetore_window(window, prewarm=False)
+            MainWindow.capture_poetore_item(window)
+
+        self.assertEqual(show_window.call_count, 2)
+        prepare_window.assert_called_once_with(window, prewarm=False)
 
 
 if __name__ == "__main__":

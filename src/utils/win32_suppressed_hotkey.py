@@ -158,66 +158,83 @@ class Win32SuppressedHotkeyHook:
         self._processor = HotkeyEventProcessor(
             modifier_groups, target_vk, should_suppress, on_event,
         )
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
         self._thread = None
         self._thread_id = 0
         self._hook = None
         self._callback = None
-        self._startup = queue.Queue(maxsize=1)
-        self._stop_requested = threading.Event()
-        self._thread_lock = threading.Lock()
 
     @property
     def is_running(self) -> bool:
-        return bool(self._thread and self._thread.is_alive() and self._hook)
+        return bool(
+            self._thread
+            and self._thread.is_alive()
+            and self._hook
+            and not self._stop_event.is_set()
+        )
+
+    @property
+    def has_live_thread(self) -> bool:
+        thread = self._thread
+        return bool(thread and thread.is_alive())
 
     def start(self, timeout: float = 3.0) -> None:
-        with self._thread_lock:
-            if self._thread and self._thread.is_alive():
-                if self._stop_requested.is_set():
+        stop_event = threading.Event()
+        startup: queue.Queue = queue.Queue(maxsize=1)
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                if self._stop_event.is_set():
                     raise RuntimeError("Previous Win32 hotkey hook is still stopping")
                 return
-            self._stop_requested.clear()
             self._processor.reset()
-            startup = self._startup = queue.Queue(maxsize=1)
-            thread = self._thread = threading.Thread(
-                target=self._run, name="PoENaviWin32Hotkey", daemon=True,
+            self._stop_event = stop_event
+            self._thread_id = 0
+            self._hook = None
+            self._callback = None
+            self._thread = threading.Thread(
+                target=self._run,
+                args=(stop_event, startup),
+                name="PoENaviWin32Hotkey",
+                daemon=True,
             )
+            thread = self._thread
             thread.start()
         try:
             result = startup.get(timeout=timeout)
-        except queue.Empty:
-            self._request_stop(thread)
+        except queue.Empty as exc:
+            stop_event.set()
+            self.stop(timeout=min(timeout, 1.0))
+            raise TimeoutError("Win32 hotkey hook startup timed out") from exc
+        except BaseException:
+            stop_event.set()
+            self.stop(timeout=min(timeout, 1.0))
             raise
         if isinstance(result, BaseException):
+            stop_event.set()
+            self.stop(timeout=min(timeout, 1.0))
             raise result
 
-    def _request_stop(self, thread) -> None:
-        with self._thread_lock:
-            if self._thread is not thread:
-                return
-            self._stop_requested.set()
+    def stop(self, timeout: float = 3.0) -> None:
+        with self._lock:
+            self._stop_event.set()
+            thread = self._thread
             if self._thread_id:
                 ctypes.windll.user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
-
-    def stop(self, timeout: float = 3.0) -> None:
-        thread = self._thread
-        if not thread:
+        if thread is None or thread is threading.current_thread():
             return
-        self._request_stop(thread)
-        if thread is threading.current_thread():
-            return
-        thread.join(timeout)
-        if thread.is_alive():
-            return
-        with self._thread_lock:
-            if self._thread is thread:
+        thread.join(max(0.0, timeout))
+        with self._lock:
+            if self._thread is thread and not thread.is_alive():
                 self._thread = None
                 self._hook = None
                 self._callback = None
 
-    def _run(self) -> None:
-        started = False
+    def _run(self, stop_event: threading.Event, startup: queue.Queue) -> None:
+        installed_hook = None
         try:
+            if stop_event.is_set():
+                raise RuntimeError("Win32 hotkey hook startup was cancelled")
             user32 = ctypes.windll.user32
             kernel32 = ctypes.windll.kernel32
 
@@ -247,7 +264,7 @@ class Win32SuppressedHotkeyHook:
             )
 
             def hook_proc(code, message, data_ptr):
-                if code == HC_ACTION and not self._stop_requested.is_set():
+                if code == HC_ACTION and not stop_event.is_set():
                     data = ctypes.cast(
                         data_ptr, ctypes.POINTER(KBDLLHOOKSTRUCT),
                     ).contents
@@ -258,36 +275,41 @@ class Win32SuppressedHotkeyHook:
                         injected=bool(data.flags & LLKHF_INJECTED),
                     ):
                         return 1
-                return user32.CallNextHookEx(self._hook, code, message, data_ptr)
+                return user32.CallNextHookEx(installed_hook, code, message, data_ptr)
 
             message = wintypes.MSG()
             # Create the queue before publishing an ID that stop() can post to.
             user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 0)
-            with self._thread_lock:
+            callback = callback_type(hook_proc)
+            with self._lock:
+                if stop_event.is_set():
+                    raise RuntimeError("Win32 hotkey hook startup was cancelled")
+                self._callback = callback
                 self._thread_id = int(kernel32.GetCurrentThreadId())
-            if self._stop_requested.is_set():
-                raise RuntimeError("Win32 hotkey hook startup was cancelled")
-            self._callback = callback_type(hook_proc)
-            self._hook = user32.SetWindowsHookExW(
-                WH_KEYBOARD_LL, self._callback, kernel32.GetModuleHandleW(None), 0,
+            installed_hook = user32.SetWindowsHookExW(
+                WH_KEYBOARD_LL, callback, kernel32.GetModuleHandleW(None), 0,
             )
-            if not self._hook:
+            if not installed_hook:
                 raise ctypes.WinError()
-            started = True
-            self._startup.put(True)
-            while not self._stop_requested.is_set():
-                if user32.GetMessageW(ctypes.byref(message), None, 0, 0) <= 0:
-                    break
+            with self._lock:
+                if stop_event.is_set():
+                    raise RuntimeError("Win32 hotkey hook startup was cancelled")
+                self._hook = installed_hook
+            startup.put(True)
+            message = wintypes.MSG()
+            while not stop_event.is_set() and user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
                 user32.TranslateMessage(ctypes.byref(message))
                 user32.DispatchMessageW(ctypes.byref(message))
         except BaseException as exc:
-            if not started:
-                self._startup.put(exc)
+            if startup.empty():
+                startup.put(exc)
         finally:
-            try:
-                if self._hook:
-                    user32.UnhookWindowsHookEx(self._hook)
-            finally:
-                self._hook = None
-                with self._thread_lock:
-                    self._thread_id = 0
+            if installed_hook:
+                try:
+                    ctypes.windll.user32.UnhookWindowsHookEx(installed_hook)
+                except Exception:
+                    pass
+            with self._lock:
+                if self._hook == installed_hook:
+                    self._hook = None
+                self._thread_id = 0

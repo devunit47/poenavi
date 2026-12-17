@@ -71,3 +71,8 @@ def test_manifest_rejects_malformed_source_commit(tmp_path: Path):
 
     with pytest.raises(ValueError, match="invalid binary_source_commit"):
         validate_manifest(manifest)
+
+
+def test_fork_candidate_is_not_approved_for_distribution(fork_updater_tree):
+    with pytest.raises(ValueError, match="Updater source changed"):
+        verify(root=fork_updater_tree)

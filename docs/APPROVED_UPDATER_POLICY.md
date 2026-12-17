@@ -41,3 +41,11 @@ changes. It must not be promoted by changing only a hash in the manifest.
 
 If any provenance or hash check fails, the release must stop rather than rebuild
 or silently substitute another updater.
+
+## Fork recovery candidate
+
+The fork disables automatic installation. Its manual rollback diagnostics and
+explicit Win32 handle types are preserved in `patches/fork-updater.patch` for review. This patch
+is not part of the approved updater or the release build. The updater and process
+tests exercise both the approved source and a temporary patched copy. To ship
+the candidate, follow the replacement approval process above.

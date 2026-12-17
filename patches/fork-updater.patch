@@ -1,0 +1,91 @@
+diff --git a/src/update/updater_engine.py b/src/update/updater_engine.py
+index 8e2c0521..1f47ee05 100644
+--- a/src/update/updater_engine.py
++++ b/src/update/updater_engine.py
+@@ -213,14 +213,42 @@ def apply_update(
+             shutil.rmtree(stale_backup, ignore_errors=True)
+         return backup
+     except Exception as exc:
+-        if backup_created and install_dir.exists():
+-            if failed.exists():
+-                shutil.rmtree(failed)
+-            retry_transient_file_operation(lambda: install_dir.rename(failed))
+-        if backup_created and backup.exists():
+-            retry_transient_file_operation(lambda: backup.rename(install_dir))
+-        if stale_backup is not None and stale_backup.exists() and not backup.exists():
+-            retry_transient_file_operation(lambda: stale_backup.rename(backup))
++        restore_source = backup if backup_created else install_dir
++        restore_target = install_dir
++        move_failed_install = False
++        try:
++            if backup_created and install_dir.exists():
++                move_failed_install = True
++                if failed.exists():
++                    raise FileExistsError(f"退避先が既に存在します: {failed}")
++                retry_transient_file_operation(lambda: install_dir.rename(failed))
++                move_failed_install = False
++            if backup_created:
++                retry_transient_file_operation(lambda: backup.rename(install_dir))
++                restore_source = install_dir
++            if stale_backup is not None and stale_backup.exists() and not backup.exists():
++                restore_source = stale_backup
++                restore_target = backup
++                retry_transient_file_operation(lambda: stale_backup.rename(backup))
++        except Exception as rollback_exc:
++            steps = ["この画面を閉じ、実行中のぽえなびを終了します。"]
++            if move_failed_install:
++                steps.append(
++                    f"更新に失敗したフォルダ「{install_dir}」を、別の名前に変更して退避します。"
++                )
++            if restore_source != restore_target:
++                steps.append(
++                    f"「{restore_source}」の名前を「{restore_target.name}」に戻します。"
++                )
++            steps.append(f"「{install_dir}」内の PoENavi.exe を起動します。")
++            instructions = "\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1))
++            raise UpdateApplyError(
++                "アップデートに失敗し、フォルダを自動で復元できませんでした。\n"
++                f"更新失敗の詳細: {exc}\n復元失敗の詳細: {rollback_exc}\n\n"
++                f"旧版が残っているフォルダ: {restore_source}\n\n"
++                f"手動復旧手順:\n{instructions}",
++                restore_source,
++            ) from rollback_exc
+         raise UpdateApplyError(
+             "アップデートに失敗したため、更新前のぽえなびを復元しました。"
+             f"\n（詳細: {exc}）\n\n"
+diff --git a/updater_main.py b/updater_main.py
+index a8e2cd2a..a6df9fd7 100644
+--- a/updater_main.py
++++ b/updater_main.py
+@@ -1,5 +1,6 @@
+ import argparse
+ import ctypes
++from ctypes import wintypes
+ from pathlib import Path
+ import shutil
+ import subprocess
+@@ -19,13 +20,21 @@ from src.update.updater_engine import (
+
+ def process_running(pid: int) -> bool:
+     synchronize = 0x00100000
+-    handle = ctypes.windll.kernel32.OpenProcess(synchronize, False, pid)
++    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
++    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
++    kernel32.OpenProcess.restype = wintypes.HANDLE
++    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
++    kernel32.WaitForSingleObject.restype = wintypes.DWORD
++    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
++    kernel32.CloseHandle.restype = wintypes.BOOL
++
++    handle = kernel32.OpenProcess(synchronize, False, pid)
+     if not handle:
+         return False
+     try:
+-        return ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == 0x00000102
++        return kernel32.WaitForSingleObject(handle, 0) == 0x00000102
+     finally:
+-        ctypes.windll.kernel32.CloseHandle(handle)
++        kernel32.CloseHandle(handle)
+
+
+ def show_error(message: str) -> None:

@@ -1,3 +1,4 @@
+import runpy
 import zipfile
 from pathlib import Path
 
@@ -178,9 +179,19 @@ def test_apply_update_restores_old_install_when_launch_fails(tmp_path):
     ("PoENavi.backup", "PoENavi", "PoENavi.backup", "PoENavi"),
     ("PoENavi.backup-old-test", "PoENavi.backup", "PoENavi.backup-old-test", "PoENavi.backup"),
 ])
-def test_apply_update_reports_manual_recovery_when_rollback_fails(
-    tmp_path, monkeypatch, rename_source, rename_target, restore_source, restore_name,
+@pytest.mark.parametrize("variant", ["approved", "fork_candidate"])
+def test_apply_update_preserves_recovery_files_when_rollback_fails(
+    tmp_path, monkeypatch, variant, rename_source, rename_target, restore_source, restore_name,
+    fork_updater_tree,
 ):
+    if variant == "fork_candidate":
+        candidate = runpy.run_path(str(fork_updater_tree / "src/update/updater_engine.py"))
+        apply = candidate["apply_update"]
+        expected_error = candidate["UpdateApplyError"]
+    else:
+        apply = apply_update
+        expected_error = OSError
+
     install = tmp_path / "PoENavi"
     make_install(install)
     make_install(tmp_path / "PoENavi.backup", "stale")
@@ -197,13 +208,18 @@ def test_apply_update_reports_manual_recovery_when_rollback_fails(
         raise OSError("launch failed")
 
     monkeypatch.setattr(Path, "rename", fail_rollback_rename)
-    with pytest.raises(UpdateApplyError) as error:
-        apply_update(archive, install, tmp_path / "work", fail_launch, timestamp=lambda: "test")
+    with pytest.raises(expected_error) as error:
+        apply(archive, install, tmp_path / "work", fail_launch, timestamp=lambda: "test")
 
     recovery_dir = tmp_path / restore_source
-    assert error.value.backup == recovery_dir
     marker = "stale" if rename_source == "PoENavi.backup-old-test" else "old"
     assert (recovery_dir / "PoENavi.exe").read_text(encoding="utf-8") == marker
+    if variant == "approved":
+        assert "rollback rename failed" in str(error.value)
+        assert "launch failed" in str(error.value.__context__)
+        return
+
+    assert error.value.backup == recovery_dir
     message = error.value.user_message()
     assert "launch failed" in message
     assert "rollback rename failed" in message

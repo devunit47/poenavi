@@ -102,11 +102,14 @@ def test_windows_process_check_uses_non_destructive_wait_handle(status, expected
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires Win32 process APIs")
-def test_win32_process_checks_detect_current_process():
+def test_win32_process_checks_detect_current_process(fork_updater_tree):
+    import runpy
     from updater_main import process_running
 
     assert process_exists(os.getpid()) is True
     assert process_running(os.getpid()) is True
+    candidate = runpy.run_path(str(fork_updater_tree / "updater_main.py"))
+    assert candidate["process_running"](os.getpid()) is True
 
 
 @pytest.mark.skipif(

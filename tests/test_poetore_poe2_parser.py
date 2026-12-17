@@ -13,6 +13,7 @@ from src.poetore.poe2.metadata import resolve_stat_line_candidates
 from src.poetore.poe2.parser import Poe2ItemParseError, TRADE_CATEGORY_BY_CATEGORY, parse_item_text
 from src.poetore.poe2.trade import build_search_query, poe2_trade_filters
 from src.poetore.poe2.fixture_loader import load_real_copy_rows
+from src.poetore.trade import unresolved_modifier_warnings
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "poe2" / "minimal_items.json"
@@ -29,6 +30,35 @@ CONSTRICTING_COMMAND_FIXTURE = (
     Path(__file__).parent / "fixtures" / "poe2" / "constricting_command_ja.txt"
 )
 SKYSLIVER_FIXTURE = Path(__file__).parent / "fixtures" / "poe2" / "skysliver_ja.txt"
+SPECTRAL_KRIS_FIXTURE = (
+    Path(__file__).parent / "fixtures" / "poe2" / "rare_spectral_kris_ja.txt"
+)
+NULL_TRAP_FIXTURE = Path(__file__).parent / "fixtures" / "poe2" / "null_trap_ja.txt"
+BONEMELD_FIXTURE = Path(__file__).parent / "fixtures" / "poe2" / "bonemeld_ja.txt"
+AEGIS_AURORA_FIXTURE = (
+    Path(__file__).parent / "fixtures" / "poe2" / "aegis_aurora_ja.txt"
+)
+CAGED_MAMMOTH_FIXTURE = (
+    Path(__file__).parent / "fixtures" / "poe2" / "caged_mammoth_ja.txt"
+)
+UNIQUE_REVIEWED = json.loads(
+    (Path(__file__).parents[1] / "scripts" / "poetore-poe2-unique-reviewed-overrides.json")
+    .read_text(encoding="utf-8")
+)
+REVIEWED_UNIQUE_CASES = tuple(
+    row for row in UNIQUE_REVIEWED["audited_unique_pairs"]
+    if row["decision"] in {"ADOPT_IDENTITY", "REVIEW_BASE_CATEGORY"}
+)
+UNIQUE_BASE_CLASS = {
+    "Amulet": "Amulets", "Belt": "Belts", "Body Armour": "Body Armours",
+    "Boots": "Boots", "Bow": "Bows", "Buckler": "Bucklers",
+    "Crossbow": "Crossbows", "Dagger": "Daggers", "Gloves": "Gloves",
+    "Helmet": "Helmets", "Jewel": "Jewels", "One Hand Sword": "One Hand Swords",
+    "Quiver": "Quivers", "Ring": "Rings", "Sceptre": "Sceptres",
+    "Shield": "Shields", "Spear": "Spears", "Staff": "Staves",
+    "Two Hand Sword": "Two Hand Swords", "Wand": "Wands",
+    "Warstaff": "Quarterstaves",
+}
 
 KEEPER_OF_THE_ARC_JA = """アイテムクラス: 兜
 レアリティ: ユニーク
@@ -70,6 +100,74 @@ def test_japanese_vaal_siphoner_builds_currency_search_query():
     assert payload["query"]["filters"]["type_filters"]["filters"]["category"] == {
         "option": "currency",
     }
+
+
+def test_japanese_caged_mammoth_resolves_unique_identity_and_all_mods():
+    item = parse_item_text(CAGED_MAMMOTH_FIXTURE.read_text(encoding="utf-8"))
+    filters = poe2_trade_filters(item)
+    query = build_search_query(item, stat_filters=filters)["query"]
+
+    assert (item.name, item.base_type, item.category) == (
+        "Caged Mammoth", "Titan Mitts", "gloves",
+    )
+    assert len(item.modifiers) == 6
+    assert unresolved_modifier_warnings(item, filters) == ()
+    assert query["name"] == "Caged Mammoth"
+    assert query["type"] == "Titan Mitts"
+    assert query["filters"]["type_filters"]["filters"]["category"] == {
+        "option": "armour.gloves",
+    }
+
+
+@pytest.mark.parametrize(
+    ("item_class", "base_name"),
+    [("Two Hand Swords", "Montante"), ("両手剣", "マンタンテ")],
+)
+def test_v0165_montante_bilingual_identity_reaches_trade_query(
+    item_class, base_name,
+):
+    item = parse_item_text(
+        f"アイテムクラス: {item_class}\nレアリティ: レア\n試験用\n"
+        f"{base_name}\n--------\nアイテムレベル: 70\n"
+    )
+    payload = build_search_query(item)
+
+    assert (item.base_type, item.category) == ("Montante", "two_sword")
+    assert payload["query"]["type"] == "Montante"
+    assert payload["query"]["filters"]["type_filters"]["filters"]["category"] == {
+        "option": "weapon.twosword",
+    }
+
+
+def test_v0165_hazard_and_herald_rune_stats_reach_trade_query():
+    item = parse_item_text("""アイテムクラス: 鎧
+レアリティ: レア
+試験用
+革のベスト
+--------
+ソケット: S S
+--------
+アイテムレベル: 70
+--------
+全てのハザードスキルジェムのレベル +1 (rune)
+全てのヘラルドスキルジェムのレベル +1 (rune)
+""")
+    rows = poe2_trade_filters(item)
+    expected = {"rune.stat_1078570138", "rune.stat_776287420"}
+
+    assert {modifier.stat_id for modifier in item.modifiers} == expected
+    assert expected <= {row.stat_id for row in rows}
+    selected = tuple(
+        replace(row, enabled=True) if row.stat_id in expected else row
+        for row in rows
+    )
+    payload = build_search_query(item, stat_filters=selected)
+    sent = {
+        row["id"]
+        for group in payload["query"]["stats"]
+        for row in group["filters"]
+    }
+    assert expected <= sent
 
 
 def test_japanese_double_corrupted_gem_preserves_corrupted_state():
@@ -494,6 +592,56 @@ def test_runemastered_and_unidentified_unique_are_preserved_as_distinct_states()
         assert "unidentified" in item.flags
 
 
+def test_japanese_unidentified_tier_state_is_parsed_with_its_tier():
+    item = parse_item_text("""アイテムクラス: 弓
+レアリティ: マジック
+ウォーボウ
+--------
+物理ダメージ: 46-77
+クリティカルヒット率: 5.00%
+秒間アタック回数: 1.10
+--------
+装備条件：41 筋力, 153 (unmet) 器用さ
+--------
+アイテムレベル: 81
+--------
+{ 暗黙モッド }
+品質の最大値 +20%
+投射物の範囲が50%減少する
+--------
+未鑑定 (ティア2)""")
+
+    assert item.base_type == "Warbow"
+    assert "unidentified" in item.flags
+    assert item.unidentified_tier == 2
+
+
+def test_redbeak_low_life_unique_mods_resolve_to_current_official_stats():
+    item = parse_item_text("""アイテムクラス: 片手剣
+レアリティ: ユニーク
+レッドビーク
+ショートソード
+--------
+アイテムレベル: 41
+--------
+{ ユニークモッド — 物理 }
+13(13-16)から24(21-24)の物理ダメージを追加する
+{ ユニークモッド — クリティカル }
+クリティカルヒット率 +5%
+{ ユニークモッド — アタック, スピード }
+アタックスピードが10%増加する
+{ ユニークモッド }
+過去20秒間に低ライフ状態になっていれば低ライフ状態であると見なされる
+{ ユニークモッド — ダメージ }
+低ライフ時にダメージが100%増加する""")
+
+    by_id = {modifier.stat_id: modifier for modifier in item.modifiers}
+    assert by_id["explicit.stat_2808883319"].values == (20.0,)
+    assert by_id["explicit.stat_1513447578"].values == (100.0,)
+    assert all(modifier.stat_id for modifier in item.modifiers)
+    assert unresolved_modifier_warnings(item, poe2_trade_filters(item)) == ()
+
+
 @pytest.mark.parametrize("fixture", _fixtures(), ids=lambda row: row["id"])
 def test_parse_minimal_poe2_fixtures(fixture):
     item = parse_item_text(fixture["text"])
@@ -503,6 +651,260 @@ def test_parse_minimal_poe2_fixtures(fixture):
     assert item.category == expected["category"]
     assert item.item_level == expected.get("item_level")
     assert TRADE_CATEGORY_BY_CATEGORY[item.category] == expected["trade_category"]
+
+
+TRAP_BASES = (
+    ("Basket Trap", "籠のトラップ"),
+    ("Lead Trap", "鉛のトラップ"),
+    ("Heavy Trap", "ヘビートラップ"),
+    ("Medallion Trap", "メダリオントラップ"),
+    ("Clockwork Trap", "ぜんまい仕掛けのトラップ"),
+    ("Mechanised Trap", "メカナイズドトラップ"),
+    ("Refined Trap", "洗練されたトラップ"),
+    ("Masterwork Trap", "傑作のトラップ"),
+    ("Clay Trap", "粘土のトラップ"),
+    ("Clamping Trap", "締め付けのトラップ"),
+    ("Jaw Trap", "ジョートラップ"),
+    ("Urn Trap", "壺のトラップ"),
+    ("Amphora Trap", "アンフォラトラップ"),
+    ("Brazier Trap", "火鉢のトラップ"),
+    ("Arsonist's Trap", "アーソニストトラップ"),
+    ("Bladed Trap", "刃のトラップ"),
+    ("Lethal Trap", "リーサルトラップ"),
+    ("Spike Trap", "棘のトラップ"),
+    ("Conduit Trap", "導管のトラップ"),
+    ("Voltaic Trap", "ヴォルタイックトラップ"),
+    ("Snare Trap", "罠のトラップ"),
+    ("Hook Trap", "フックトラップ"),
+)
+
+
+@pytest.mark.parametrize(("english", "japanese"), TRAP_BASES)
+def test_all_official_trap_bases_resolve_bilingually(english, japanese):
+    for item_class, base in (("Traps", english), ("トラップ", japanese)):
+        item = parse_item_text(
+            f"アイテムクラス: {item_class}\nレアリティ: ノーマル\n{base}\n--------\n"
+        )
+        assert (item.base_type, item.category) == (english, "trap")
+        assert TRADE_CATEGORY_BY_CATEGORY[item.category] == "weapon.trap"
+
+
+def test_user_captured_rare_clockwork_trap_resolves_all_trade_stats():
+    text = (
+        Path(__file__).parent / "fixtures" / "poe2" / "rare_clockwork_trap_ja.txt"
+    ).read_text(encoding="utf-8")
+    item = parse_item_text(text)
+
+    assert (item.base_type, item.category, item.item_level) == (
+        "Clockwork Trap", "trap", 61,
+    )
+    assert len(item.modifiers) == 8
+    assert all(modifier.stat_id for modifier in item.modifiers)
+    assert any(
+        modifier.stat_id == "implicit.stat_4001105802"
+        for modifier in item.modifiers
+    )
+
+
+DAGGER_BASES = (
+    ("Glass Shank", "ガラスの短剣"),
+    ("Crone Knife", "老婆のナイフ"),
+    ("Simple Dagger", "簡素な短剣"),
+    ("Skinning Knife", "剥ぎ取りナイフ"),
+    ("Moon Dagger", "月の短剣"),
+    ("Engraved Knife", "彫刻のナイフ"),
+    ("Obsidian Dagger", "黒曜石の短剣"),
+    ("Bloodletting Dagger", "瀉血の短剣"),
+    ("Mail Breaker", "メイルブレイカー"),
+    ("Phantom Kris", "ファントムクリス"),
+    ("Parrying Dagger", "受け流しの短剣"),
+    ("Charged Dirk", "チャージダーク"),
+    ("Cinquedea", "チンクエディア"),
+    ("Hexed Blade", "呪詛の刃"),
+    ("Honed Dagger", "研ぎ澄まされた短剣"),
+    ("Crescent Dagger", "三日月の短剣"),
+    ("Ornate Knife", "華美なナイフ"),
+    ("Midnight Dirk", "ミッドナイトダーク"),
+    ("Ritual Dagger", "儀式の短剣"),
+    ("Plate Piercer", "鎧貫き"),
+    ("Spectral Kris", "幽霊のクリス"),
+    ("Storm Dagger", "ストームダガー"),
+)
+
+
+@pytest.mark.parametrize(("english", "japanese"), DAGGER_BASES)
+def test_all_current_official_dagger_bases_resolve_bilingually(english, japanese):
+    for item_class, base in (("Daggers", english), ("短剣", japanese)):
+        item = parse_item_text(
+            f"アイテムクラス: {item_class}\nレアリティ: ノーマル\n{base}\n--------\n"
+        )
+        assert (item.base_type, item.category) == (english, "dagger")
+        assert TRADE_CATEGORY_BY_CATEGORY[item.category] == "weapon.dagger"
+
+
+def test_user_captured_rare_spectral_kris_resolves_all_trade_stats():
+    item = parse_item_text(SPECTRAL_KRIS_FIXTURE.read_text(encoding="utf-8"))
+
+    assert (item.base_type, item.category, item.item_level) == (
+        "Spectral Kris", "dagger", 76,
+    )
+    assert len(item.modifiers) == 8
+    assert all(modifier.stat_id for modifier in item.modifiers)
+    assert any(
+        modifier.stat_id == "implicit.stat_1953405407"
+        for modifier in item.modifiers
+    )
+    query = build_search_query(item, stat_filters=poe2_trade_filters(item))["query"]
+    assert query["type"] == "Spectral Kris"
+    assert query["filters"]["type_filters"]["filters"]["category"] == {
+        "option": "weapon.dagger",
+    }
+
+
+@pytest.mark.parametrize(
+    ("line", "stat_id"),
+    (
+        ("奇襲ストライクはルナリスの加護を受ける", "implicit.stat_1353356489"),
+        ("この武器による奇襲ヒットのダメージは幸運になる", "implicit.stat_3868391335"),
+        ("この武器による奇襲ヒットは出血を付与する", "implicit.stat_1811733220"),
+        ("Ambushing Hits with this weapon inflict Bleeding", "implicit.stat_1811733220"),
+        (
+            "この武器による奇襲ヒットはヒット時に与えたダメージの"
+            "27(21-37)%と同量の穢れた血を付与する",
+            "implicit.stat_435806025",
+        ),
+        (
+            "Ambushing Hits with this Weapon inflict Corrupted Blood on Hit "
+            "equal to 27(21-37)% of Damage dealt",
+            "implicit.stat_435806025",
+        ),
+        (
+            "与えたダメージの36(21-37)%と同量の穢れた血を付与する",
+            "implicit.stat_435806025",
+        ),
+        ("この武器による奇襲ヒットは1500のアーマーを破壊する", "implicit.stat_1964837119"),
+        ("ダークネスの最大数 +7(5-7)", "implicit.stat_1953405407"),
+        ("この武器で付与した串刺しは帯電串刺しになる", "implicit.stat_1978912280"),
+        ("ヒット時に串刺しを追加で1回取り出す", "implicit.stat_1540359657"),
+    ),
+)
+def test_current_official_dagger_implicits_resolve_to_trade_ids(line, stat_id):
+    candidates = resolve_stat_line_candidates(line, "implicit", item_category="dagger")
+    assert any(row["id"] == stat_id for row, _values in candidates)
+
+
+@pytest.mark.parametrize(
+    "line",
+    (
+        "奇襲ヒットはダメージの31(30-50)%と同量の穢れた血を付与する",
+        "Ambushing Hits inflict Corrupted Blood equal to 31(30-50)% of Damage",
+    ),
+)
+@pytest.mark.parametrize(
+    ("preferred_type", "stat_id"),
+    (
+        ("explicit", "explicit.stat_2530234429"),
+        ("fractured", "fractured.stat_2530234429"),
+    ),
+)
+def test_dagger_corrupting_explicit_detailed_copy_resolves_to_trade_id(
+    line, preferred_type, stat_id,
+):
+    candidates = resolve_stat_line_candidates(
+        line, preferred_type, item_category="dagger",
+    )
+    assert [(row["id"], values) for row, values in candidates] == [
+        (stat_id, ()),
+    ]
+
+
+def test_short_corrupting_copy_is_not_guessed_without_dagger_modifier_context():
+    line = "与えたダメージの36(21-37)%と同量の穢れた血を付与する"
+    assert resolve_stat_line_candidates(line, "implicit") == ()
+    assert resolve_stat_line_candidates(line, "explicit", item_category="dagger") == ()
+
+
+def test_user_captured_dagger_corrupting_lines_resolve_without_metadata_warning():
+    item = parse_item_text("""アイテムクラス: 短剣
+レアリティ: レア
+強風のエッジ
+儀式の短剣
+--------
+物理ダメージ: 53-139 (augmented)
+元素ダメージ: 63-106 (fire), 4-167 (lightning)
+クリティカルヒット率: 16.00%
+秒間アタック回数: 2.13 (augmented)
+--------
+装備条件：レベル 78, 100 器用さ, 80 知性
+--------
+アイテムレベル: 80
+--------
+{ 暗黙モッド }
+この武器による奇襲ヒットはヒット時に
+与えたダメージの36(21-37)%と同量の穢れた血を付与する
+--------
+{ プレフィックスモッド「感電する」 (ティア: 2) — ダメージ, 元素, 雷, アタック }
+4(1-10)から167(157-196)の雷ダメージを追加する
+{ プレフィックスモッド「暴虐な」 (ティア: 2) — ダメージ, 物理, アタック }
+物理ダメージが163(155-169)%増加する
+{ 冒涜 プレフィックスモッド「火葬する」 (ティア: 2) — ダメージ, 元素, 火, アタック }
+63(62-85)から106(101-129)の火ダメージを追加する
+{ フラクチャー サフィックスモッド 「血の」 (ティア: 1) }
+奇襲ヒットはダメージの31(30-50)%と同量の穢れた血を付与する
+{ サフィックスモッド 「吸血鬼の」 (ティア: 1) — ライフ, 物理, アタック }
+物理ダメージの9.11(9-9.9)%をライフとしてリーチする
+{ クラフト サフィックスモッド 「汚名の」 (ティア: 2) — アタック, スピード }
+アタックスピードが25(23-25)%増加する
+--------
+フラクチャーアイテム
+""")
+
+    assert [(mod.kind, mod.stat_id) for mod in item.modifiers] == [
+        ("implicit", "implicit.stat_435806025"),
+        ("explicit", "explicit.stat_3336890334"),
+        ("explicit", "explicit.stat_1509134228"),
+        ("desecrated", "desecrated.stat_709508406"),
+        ("fractured", "fractured.stat_2530234429"),
+        ("explicit", "explicit.stat_55876295"),
+        ("crafted", "crafted.stat_210067635"),
+    ]
+    filters = poe2_trade_filters(item)
+    assert unresolved_modifier_warnings(item, filters) == ()
+    enabled = tuple(replace(row, enabled=True) for row in filters)
+    payload = build_search_query(item, stat_filters=enabled)["query"]
+    assert {
+        row["id"]
+        for group in payload["stats"]
+        for row in group["filters"]
+    } >= {"implicit.stat_435806025", "explicit.stat_2530234429"}
+
+
+@pytest.mark.parametrize(
+    ("base", "line", "stat_id"),
+    (
+        ("三日月の短剣", "奇襲ストライクはルナリスの加護を受ける", "implicit.stat_1353356489"),
+        ("華美なナイフ", "この武器による奇襲ヒットのダメージは幸運になる", "implicit.stat_3868391335"),
+        ("ミッドナイトダーク", "この武器による奇襲ヒットは出血を付与する", "implicit.stat_1811733220"),
+        (
+            "儀式の短剣",
+            "この武器による奇襲ヒットはヒット時に与えたダメージの"
+            "27(21-37)%と同量の穢れた血を付与する",
+            "implicit.stat_435806025",
+        ),
+        ("鎧貫き", "この武器による奇襲ヒットは1500(1500-2000)のアーマーを破壊する", "implicit.stat_1964837119"),
+        ("幽霊のクリス", "ダークネスの最大数 +7(5-7)", "implicit.stat_1953405407"),
+        ("ストームダガー", "この武器で付与した串刺しは帯電串刺しになる", "implicit.stat_1978912280"),
+        ("チンクエディア", "ヒット時に串刺しを追加で1回取り出す", "implicit.stat_1540359657"),
+    ),
+)
+def test_dagger_base_implicit_lines_resolve_in_full_item_copy(base, line, stat_id):
+    item = parse_item_text(
+        "アイテムクラス: 短剣\nレアリティ: ノーマル\n"
+        f"{base}\n--------\n{{ 暗黙モッド }}\n{line}\n"
+    )
+    assert [(row.kind, row.stat_id) for row in item.modifiers] == [
+        ("implicit", stat_id),
+    ]
 
 
 def test_bilingual_pairs_resolve_to_same_trade_identity():
@@ -1112,6 +1514,43 @@ def test_reported_japanese_rare_body_armour_prefers_local_evasion_stats():
     assert {"augment", "desecrated", "crafted", "corrupted"} <= set(item.flags)
 
 
+def test_elemental_damage_recouped_as_life_is_not_reported_unresolved():
+    fixture = Path(__file__).parent / "fixtures" / "poe2" / "rare_body_armour_ja.txt"
+    text = fixture.read_text(encoding="utf-8").replace(
+        "--------\nコラプト状態",
+        "{ サフィックスモッド — 元素, ライフ }\n"
+        "受けた元素ダメージの16(15-20)%をライフとして回収する\n"
+        "--------\nコラプト状態",
+    )
+
+    item = parse_item_text(text)
+    modifier = next(
+        mod for mod in item.modifiers
+        if mod.stat_id == "explicit.stat_3348123876"
+    )
+
+    assert modifier.values == (16.0,)
+    assert unresolved_modifier_warnings(item, poe2_trade_filters(item)) == ()
+
+
+def test_sanctified_affix_name_does_not_mark_plain_item_as_sanctified():
+    text = (
+        Path(__file__).parent
+        / "fixtures"
+        / "poe2"
+        / "sanctified_affix_name_body_armour_ja.txt"
+    ).read_text(encoding="utf-8")
+
+    item = parse_item_text(text)
+
+    assert "sanctified" not in item.flags
+    sanctified_affix = next(
+        mod for mod in item.modifiers if mod.text.startswith("アーマー +119")
+    )
+    assert sanctified_affix.kind == "explicit"
+    assert sanctified_affix.affix == "prefix"
+
+
 def test_phase45_sceptre_parses_spirit_augment_sockets_and_sanctified_state():
     text = (Path(__file__).parent / "fixtures" / "poe2" / "phase45_sceptre_ja.txt").read_text(
         encoding="utf-8"
@@ -1278,6 +1717,145 @@ def test_phase45_gem_identity_and_socket_property():
     assert item.properties["ソケット"] == "S S"
 
 
+def test_null_trap_resolves_from_reviewed_current_official_gem_identity():
+    item = parse_item_text(NULL_TRAP_FIXTURE.read_text(encoding="utf-8"))
+
+    assert item.rarity == "gem"
+    assert item.base_type == "Null Trap"
+    assert item.category == "active_gem"
+    assert item.properties["ソケット"] == "G G G G"
+
+
+def test_user_captured_bonemeld_resolves_identity_stats_and_trade_query():
+    item = parse_item_text(BONEMELD_FIXTURE.read_text(encoding="utf-8"))
+
+    assert (item.name, item.base_type, item.category, item.item_level) == (
+        "Bonemeld", "Gold Amulet", "amulet", 72,
+    )
+    assert len(item.modifiers) == 6
+    by_id = {modifier.stat_id: modifier for modifier in item.modifiers}
+    assert set(by_id) == {
+        "implicit.stat_3917489142",
+        "explicit.stat_2162097452",
+        "explicit.stat_1379411836",
+        "explicit.stat_931878318",
+        "explicit.stat_2639966148",
+        "explicit.stat_2831903641",
+    }
+    assert by_id["explicit.stat_2639966148"].values == (-46.0,)
+    assert (
+        by_id["explicit.stat_2639966148"].roll_min,
+        by_id["explicit.stat_2639966148"].roll_max,
+    ) == (-50.0, -30.0)
+
+    payload = build_search_query(item, stat_filters=poe2_trade_filters(item))["query"]
+    assert (payload["name"], payload["type"]) == ("Bonemeld", "Gold Amulet")
+    assert payload["filters"]["type_filters"]["filters"]["category"] == {
+        "option": "accessory.amulet",
+    }
+
+
+def test_user_captured_aegis_aurora_resolves_current_recovery_stat_and_trade_query():
+    item = parse_item_text(AEGIS_AURORA_FIXTURE.read_text(encoding="utf-8"))
+
+    assert (item.name, item.base_type, item.category, item.item_level) == (
+        "Aegis Aurora", "Deified Crest Shield", "shield", 75,
+    )
+    assert len(item.modifiers) == 5
+    by_id = {modifier.stat_id: modifier for modifier in item.modifiers}
+    assert set(by_id) == {
+        "skill.shield_block",
+        "explicit.stat_3321629045",
+        "explicit.stat_3676141501",
+        "explicit.stat_2901986750",
+        "explicit.stat_1574714713",
+    }
+    assert by_id["explicit.stat_1574714713"].values == (2.0,)
+
+    rows = tuple(
+        replace(row, enabled=True)
+        if row.stat_id == "explicit.stat_1574714713" else row
+        for row in poe2_trade_filters(item)
+    )
+    payload = build_search_query(item, stat_filters=rows)["query"]
+    assert (payload["name"], payload["type"]) == (
+        "Aegis Aurora", "Deified Crest Shield",
+    )
+    payload_ids = {
+        row["id"]
+        for row in payload["stats"][0]["filters"]
+    }
+    assert "explicit.stat_1574714713" in payload_ids
+
+
+@pytest.mark.parametrize(
+    "reviewed", REVIEWED_UNIQUE_CASES,
+    ids=lambda row: f"{row['en']}::{row['base_en']}",
+)
+def test_all_reviewed_new_uniques_resolve_japanese_identity_and_trade_payload(reviewed):
+    base_candidates = poe2_parser.resolve_identity_candidates(
+        reviewed["base_ja"], "ITEM",
+    )
+    base = next(
+        row for row in base_candidates if row["ref_name"] == reviewed["base_en"]
+    )
+    item_class = UNIQUE_BASE_CLASS[base["category"]]
+    item = parse_item_text(
+        f"アイテムクラス: {item_class}\nレアリティ: ユニーク\n"
+        f"{reviewed['ja']}\n{reviewed['base_ja']}\n--------\n"
+        "アイテムレベル: 70\n"
+    )
+    payload = build_search_query(item)["query"]
+
+    assert (item.name, item.base_type) == (reviewed["en"], reviewed["base_en"])
+    assert (payload["name"], payload["type"]) == (
+        reviewed["en"], reviewed["base_en"],
+    )
+
+
+def test_v101_reviewed_uniques_resolve_japanese_identity_and_trade_payload():
+    reviewed = json.loads(
+        (
+            Path(__file__).parents[1]
+            / "scripts"
+            / "poetore-poe2-v101-reviewed-overrides.json"
+        ).read_text(encoding="utf-8")
+    )
+    uniques = [
+        row for row in reviewed["identity_entries"]
+        if row["namespace"] == "UNIQUE"
+    ]
+
+    assert len(uniques) == 4
+    for unique in uniques:
+        base_candidates = poe2_parser.resolve_identity_candidates(
+            next(
+                row["names"]["ja"]
+                for row in reviewed["identity_entries"]
+                if row["namespace"] == "ITEM"
+                and row["ref_name"] == unique["base_ref"]
+            ),
+            "ITEM",
+        )
+        base = next(
+            row for row in base_candidates
+            if row["ref_name"] == unique["base_ref"]
+        )
+        item = parse_item_text(
+            f"アイテムクラス: {UNIQUE_BASE_CLASS[base['category']]}\n"
+            f"レアリティ: ユニーク\n{unique['names']['ja']}\n"
+            f"{base['names']['ja']}\n--------\nアイテムレベル: 70\n"
+        )
+        payload = build_search_query(item)["query"]
+
+        assert (item.name, item.base_type) == (
+            unique["ref_name"], unique["base_ref"],
+        )
+        assert (payload["name"], payload["type"]) == (
+            unique["ref_name"], unique["base_ref"],
+        )
+
+
 @pytest.mark.parametrize("marker", ["\ufeff", "\u200b", "\u2060", "\u202a", "\x00"])
 def test_real_meta_gem_without_item_class_accepts_windows_leading_marker(marker):
     item = parse_item_text(marker + """レアリティ: ジェム
@@ -1369,3 +1947,80 @@ def test_magic_poe2_flask_resolves_affixed_name_to_base():
         "--------\nQuality: +20%\n"
     )
     assert (item.base_type, item.category) == ("Ultimate Life Flask", "life_flask")
+
+
+def test_reported_magic_embroidered_boots_resolve_base_mods_and_trade_query():
+    item = parse_item_text("""アイテムクラス: 靴
+レアリティ: マジック
+蜃気楼の 雷雨の 刺繍入りブーツ
+--------
+品質: +12% (augmented)
+回避力: 459 (augmented)
+--------
+装備条件：レベル 61, 81 器用さ
+--------
+アイテムレベル: 76
+--------
+{ プレフィックスモッド「蜃気楼の」 (ティア: 1) — 回避力 }
+回避力が96(92-100)%増加する
+{ サフィックスモッド 「雷雨の」 (ティア: 4) — 元素, 雷, 耐性 }
+雷耐性 +29(26-30)%
+""")
+
+    assert (item.base_type, item.category, item.rarity) == (
+        "Embroidered Boots", "boots", "magic",
+    )
+    assert {modifier.stat_id for modifier in item.modifiers} == {
+        "explicit.stat_124859000",
+        "explicit.stat_1671376347",
+    }
+    query = build_search_query(item)["query"]
+    assert query["type"] == "Embroidered Boots"
+    assert query["filters"]["type_filters"]["filters"]["category"] == {
+        "option": "armour.boots",
+    }
+
+
+def test_prosperos_coin_uses_generic_accessory_trade_category():
+    item = parse_item_text(
+        "アイテムクラス: コイン\nレアリティ: マジック\n"
+        "プロスペロのコイン\n--------\nアイテムレベル: 1\n"
+    )
+
+    assert (item.base_type, item.category, item.rarity) == (
+        "Prospero's Coin", "coin", "magic",
+    )
+    query = build_search_query(item)["query"]
+    assert query["type"] == "Prospero's Coin"
+    assert query["filters"]["type_filters"]["filters"]["category"] == {
+        "option": "accessory",
+    }
+
+
+def test_every_reviewed_all_category_identity_resolves_to_its_canonical_base():
+    reviewed = json.loads(
+        (
+            Path(__file__).parents[1]
+            / "scripts"
+            / "poetore-poe2-all-category-reviewed-overrides.json"
+        ).read_text(encoding="utf-8")
+    )
+
+    for row in reviewed["identity_entries"]:
+        if row["namespace"] == "UNIQUE":
+            text = (
+                f"Item Class: Amulets\nRarity: Unique\n{row['names']['en']}\n"
+                f"{row['base_ref']}\n"
+            )
+            expected_base = row["base_ref"]
+        else:
+            category = row["category"]
+            item_class = category if category.endswith("s") else f"{category}s"
+            rarity = "Gem" if row["namespace"] == "GEM" else "Normal"
+            text = (
+                f"Item Class: {item_class}\nRarity: {rarity}\n"
+                f"{row['names']['en']}\n"
+            )
+            expected_base = row["ref_name"]
+
+        assert parse_item_text(text).base_type == expected_base, row["ref_name"]

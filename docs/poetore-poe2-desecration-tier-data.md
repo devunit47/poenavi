@@ -6,7 +6,7 @@
 ## 固定ソース
 
 - Path of Building Community PoE2:
-  `ce566eac45ea8a86477f513c7ee65a1ebe60014e`
+  `868135ae474ee4014a32e3bd6a4a1d7a6e1ad4e9`
 - 日本語・英語文面: `data/poetore/poe2/stat_index.json`
 - 固定コミット、入力ファイルSHA-256、ベースデータ集合SHA-256は生成JSON内に記録する。
 
@@ -21,12 +21,12 @@ PoB2の`weightKey`は先に一致したタグが優先されるため、順序�
 ```text
 python scripts/build_poetore_poe2_desecration_tiers.py \
   --pob2 <PathOfBuilding-PoE2> \
-  --expected-revision ce566eac45ea8a86477f513c7ee65a1ebe60014e
+  --expected-revision 868135ae474ee4014a32e3bd6a4a1d7a6e1ad4e9
 ```
 
-生成結果は通常Mod 1,483件、冒涜専用装備Mod 198件、冒涜専用ジュエルMod
-32件の計1,713件。PoB2の表示文と公式Trade日本語テンプレートの極性が異なる23件は、
-増加／減少だけが厳密に反転する場合に正規化している。残る15件はTier自体は収録できるが、
+生成結果は通常Mod 1,443件、冒涜専用装備Mod 194件、冒涜専用ジュエルMod
+30件の計1,667件。PoB2の表示文と公式Trade日本語テンプレートの極性が異なる24件は、
+増加／減少だけが厳密に反転する場合に正規化している。残る11件はTier自体は収録できるが、
 OCR数値照合は未対応として診断欄へ残す。
 
 ## 固定した画像例
@@ -111,6 +111,46 @@ source lock手順に従い、冒涜JSONだけを先行して推測更新しな�
 profile IDは生成順で変わり得るため、IDではなく`category + tags`で比較する。
 candidate出力先に本番JSONを指定すると監査CLIは失敗し、上書きを拒否する。
 
+## PoB2反映前のPoE2DB暫定candidate
+
+PoB2へ新リーグデータが入る前に変更候補を洗い出す場合だけ、PoE2DBの日英ページから
+**レビュー専用candidate**を作れる。このcandidateは本番Tier DBではなく、ランタイムからも
+読み込まない。PoE2DBはコミュニティ運営の二次ソースで、安定Mod ID、公式Trade stat ID、
+上流revisionを持たず、ページが無告知で更新される可能性があるためである。
+
+```bash
+tmpdir="$(mktemp -d)"
+python3 scripts/audit_poetore_poe2_desecration_poe2db.py \
+  --category Daggers \
+  --candidate "$tmpdir/poe2db.candidate.json" \
+  --report "$tmpdir/poe2db.report.json" \
+  --snapshot-dir "$tmpdir/snapshots"
+```
+
+監査CLIは次の順で処理する。
+
+1. `us`／`jp`の各ページを取得し、HTMLそのものをsnapshotへ保存する。
+2. URL、UTC取得時刻、HTMLのSHA-256をmanifest、candidate、reportへ記録する。
+3. HTML内の`new ModsView(...)`から`normal`／`desecrated`を抽出する。
+4. 行数と各行の要求レベル、Prefix/Suffix種別、Mod family、spawn tag、drop chanceが
+   日英で同じ位置に並ぶことを確認する。
+5. 一致した場合だけ、family・affix・spawn tagごとに要求レベル降順で暫定Tierを算出する。
+
+日英構造が1行でも異なる場合はreportを`BLOCKED`として保存し、candidateは作らない。
+一致した場合もstatusは`REVIEW_REQUIRED`であり、自動採用を意味しない。出力先が
+`data/poetore/poe2/`配下の場合、または既存ファイル／ディレクトリを上書きする場合は失敗する。
+
+candidateのschemaは`poe2db_provisional_candidate_v1`で、
+`provisional: true`かつ`runtime_compatible: false`である。本番の
+`desecration_tiers.json`とは意図的に互換性を持たせていない。実データ採用前には以下が必要。
+
+- GGG公式Patch NotesとTrade2 Stat APIで変更内容・日英Stat IDを照合する。
+- 日本語クライアントの実画面をfixture化し、OCR文面、改行、部位、数値範囲を確認する。
+- PoE2DB由来データを配布物へ含められるか、ライセンスと帰属条件を確認する。
+- PoB2反映後にcategory、affix、family、要求レベル、数値骨格で正規Modへ照合し、
+  暫定identityを正規Mod IDへ置き換える。
+- 最後に既存のPoB2生成器と差分監査を通してから、本番JSONを再生成する。
+
 ## 採用前ゲート
 
 `requires_review: false`なら生成結果に意味上の差分はない。`true`の場合は、少なくとも次を
@@ -146,3 +186,25 @@ Prefix/Suffix併記・未対応行の維持を回帰テストへ固定する。�
 - 候補監査結果はprofiles 426、entries 1,713、fully matchable 1,698で現行と一致。
 - Mod追加・削除・変更、新規未解析行、数値骨格衝突はいずれも0件。
 - この時点ではTier DB更新は不要。
+
+## 2026-12-13 PoE2 1.0更新
+
+- PoB2の1.0 export `d6633d6424df8b22258f37c9746130f0bc0a9ed8`を含むHEAD
+  `868135ae474ee4014a32e3bd6a4a1d7a6e1ad4e9`へ固定した。
+- 旧固定revisionとの差分はMod追加158件、削除204件、変更1,062件、profile追加122件、
+  削除25件。追加／削除の内訳は通常Mod 151／191件、冒涜専用装備Mod 7／11件、
+  冒涜専用ジュエルMod 0／2件である。変更の815件はprofile/Tierのみ、143件はStat partsのみ、
+  101件は両方、残り3件は要求レベルまたはgroupを含む。
+- 現行公式Trade2の日英Statから、このrevisionで実際に使う416 hashだけを再監査した。
+  既存から変わった19件と新規28件の計47件を
+  `scripts/poetore-poe2-desecration-reviewed-stats.json`へ固定している。
+  公式snapshot SHA-256は同ファイルに記録する。
+- 公式文面が変わった19件は、現行文面を正本にしながら旧日本語実画面fixtureも読めるよう
+  `text_aliases`として保持する。旧文面も現行range検証を通る場合だけ一致扱いになる。
+- 1.0 exportで数値rangeを失った
+  `AbyssModShieldUlamanSuffixLightningTakenAsPhysAndGlancingWhileActiveBlocking`は、
+  直前revision `e7b50fa682e5617aa930bbdbd293f9acb36c1842`の8–15%を根拠付きで補完した。
+  また、公式テンプレートが単数形のままPoB2表示が固定値`+3 Cooldown Uses`となった行は
+  `[3, 3]`として補完した。両方とも生成JSONの`range_override_evidence`に根拠を残す。
+- 監査結果は新規未解析0件、解消4件、数値骨格衝突0件。既存の日本語実画面fixture
+  （靴・スピア、計6選択肢）は更新candidateに対して6/6件一致した。

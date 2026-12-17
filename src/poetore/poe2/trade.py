@@ -4,6 +4,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 import json
+import math
 import re
 import threading
 from urllib.parse import quote
@@ -27,10 +28,8 @@ USER_AGENT = "PoENavi/poetore-poe2-development (github.com/buri34/poenavi)"
 LEAGUES_URL = f"{API_ROOT}/data/leagues?realm=poe2"
 ALTERNATE_LEAGUES_URL = f"{API_ROOT}/data/leagues"
 FALLBACK_LEAGUES = (
-    TradeLeague("Forbidden Rites"),
-    TradeLeague("HC Forbidden Rites", True),
-    TradeLeague("Runes of Aldur"),
-    TradeLeague("HC Runes of Aldur", True),
+    TradeLeague("Conquerors of Wraeclast"),
+    TradeLeague("HC Conquerors of Wraeclast", True),
     TradeLeague("Standard"),
     TradeLeague("Hardcore", True),
 )
@@ -107,11 +106,12 @@ _STATUS_OPTIONS = {
 _WEAPON_CATEGORIES = {
     "bow", "crossbow", "spear", "flail", "staff", "quarterstaff", "wand",
     "sceptre", "one_mace", "two_mace", "one_sword", "two_sword", "one_axe",
-    "two_axe", "dagger",
+    "two_axe", "dagger", "trap",
 }
 _PHYSICAL_DPS_DEFAULT_CATEGORIES = {
     "bow", "crossbow", "spear", "flail", "quarterstaff",
     "one_mace", "two_mace", "one_sword", "two_sword", "one_axe", "two_axe",
+    "trap",
 }
 _ARMOUR_CATEGORIES = {
     "focus", "buckler", "shield", "body_armour", "helmet", "gloves", "boots",
@@ -131,6 +131,7 @@ _EE2_CATEGORY_BY_CATEGORY = {
     "sceptre": "Sceptre", "one_mace": "One Hand Mace", "two_mace": "Two Hand Mace",
     "one_sword": "One Hand Sword", "two_sword": "Two Hand Sword",
     "one_axe": "One Hand Axe", "two_axe": "Two Hand Axe", "dagger": "Dagger",
+    "trap": "Trap",
     "focus": "Focus", "buckler": "Buckler", "shield": "Shield",
     "body_armour": "Body Armour", "helmet": "Helmet", "gloves": "Gloves",
     "boots": "Boots", "talisman": "Talisman",
@@ -252,6 +253,31 @@ def poe2_elemental_dps(item: ParsedItem) -> float | None:
             average_damage += (values[index] + values[index + 1]) / 2
             found_range = True
     return average_damage * speed if found_range else None
+
+
+def poe2_chaos_dps(item: ParsedItem) -> float | None:
+    """Calculate weapon chaos DPS from the copied final chaos damage range."""
+    speed = _property_float(item, "秒間アタック回数", "Attacks per Second")
+    if speed is None:
+        return None
+
+    properties = {name.casefold(): raw for name, raw in item.properties.items()}
+    damage = properties.get("混沌ダメージ".casefold()) or properties.get(
+        "Chaos Damage".casefold()
+    )
+    if damage is None:
+        return None
+    values = [
+        float(value)
+        for value in re.findall(r"\d+(?:\.\d+)?", str(damage).replace(",", ""))
+    ]
+    if len(values) < 2:
+        return None
+    average_damage = sum(
+        (values[index] + values[index + 1]) / 2
+        for index in range(0, len(values) - 1, 2)
+    )
+    return average_damage * speed
 
 
 def gem_socket_count(item: ParsedItem) -> int | None:
@@ -460,8 +486,12 @@ def _poe2_item_property_filters(item: ParsedItem) -> tuple[TradeStatFilter, ...]
     if item.category in _WEAPON_CATEGORIES:
         pdps = physical_dps_at_20_quality(item) or 0.0
         edps = poe2_elemental_dps(item) or 0.0
-        total = pdps + edps
-        if pdps and edps:
+        chaos_dps = poe2_chaos_dps(item) or 0.0
+        total = pdps + edps + chaos_dps
+        # Official Trade has total/physical/elemental DPS filters, but no
+        # chaos-only DPS filter. A chaos-bearing weapon therefore uses total
+        # DPS even when chaos is its only copied damage range.
+        if chaos_dps or (pdps and edps):
             rows.append(TradeStatFilter(
                 "property.total_dps", "合計DPS", total, "property", True,
                 read_value=total,
@@ -471,7 +501,7 @@ def _poe2_item_property_filters(item: ParsedItem) -> tuple[TradeStatFilter, ...]
                 "property.physical_dps", "物理DPS（品質20%換算）", pdps,
                 "property", (
                     item.category in _PHYSICAL_DPS_DEFAULT_CATEGORIES
-                    and (not edps or pdps / total >= 0.67)
+                    and (not (edps or chaos_dps) or pdps / total >= 0.67)
                 ), read_value=pdps,
                 hidden_reason=(
                     "物理ダメージがDPSの主要なソースではありません"
@@ -481,7 +511,7 @@ def _poe2_item_property_filters(item: ParsedItem) -> tuple[TradeStatFilter, ...]
         if edps:
             rows.append(TradeStatFilter(
                 "property.elemental_dps", "元素DPS", edps, "property",
-                not pdps or edps / total >= 0.15, read_value=edps,
+                not (pdps or chaos_dps) or edps / total >= 0.15, read_value=edps,
                 hidden_reason=(
                     "元素ダメージがDPSの主要なソースではありません"
                     if total and edps / total < 0.15 else ""
@@ -759,12 +789,22 @@ def poe2_search_filters(item: ParsedItem) -> tuple[TradeStatFilter, ...]:
     awakened_defaults = _uses_awakened_rare_defaults(item)
     for stat_id, label, names, kind, enabled in _POE2_PROPERTY_SPECS:
         value = _property_float(item, *names)
+        state_unidentified_tier = (
+            stat_id == "property.unidentified_tier"
+            and item.unidentified_tier is not None
+        )
+        if state_unidentified_tier:
+            value = float(item.unidentified_tier)
         if value is not None:
             enabled = enabled and awakened_defaults
+            if state_unidentified_tier:
+                enabled = True
             if stat_id == "property.area_level" and item.category in {"barya", "ultimatum"}:
                 enabled = True
             rows.append(TradeStatFilter(
-                stat_id, label, value, kind, enabled=enabled, read_value=value,
+                stat_id, label, value, kind, enabled=enabled,
+                max_value=value if state_unidentified_tier else None,
+                read_value=value,
                 # ジンのバリャ／刻まれたアルティメイタムはエリアレベル自体が
                 # 報酬段階を決めるため、共通のMod許容幅で80→72のように緩めない。
                 exact=(
@@ -1404,7 +1444,7 @@ def _price_listing_from_row(
     )
 
 
-def search_prices(
+def _search_prices_single(
     item: ParsedItem,
     league: str,
     *,
@@ -1478,7 +1518,98 @@ def search_prices(
     )
 
 
-def search_prices_authenticated(
+def _default_divine_chaos_rate(league: str) -> float | None:
+    """Resolve one Divine Orb in Chaos Orbs from the cached PoE2 exchange feed."""
+    try:
+        from ..poe_ninja import default_poe_ninja_service
+
+        divine_exalted = default_poe_ninja_service.divine_exalted_rate(league)
+        exalted_chaos = default_poe_ninja_service.exalted_chaos_rate(league)
+    except Exception:  # noqa: BLE001 - price search remains usable without a rate
+        return None
+    if not divine_exalted or not exalted_chaos:
+        return None
+    rate = float(divine_exalted) * float(exalted_chaos)
+    return rate if math.isfinite(rate) and rate > 0 else None
+
+
+def _merge_chaos_divine_results(
+    chaos: PriceResult,
+    divine: PriceResult,
+    comparison_rate: float | None,
+) -> PriceResult:
+    """Merge the two official searches into the shared 10+10 result model."""
+    ordered = _ordered_chaos_divine_listings((chaos, divine), comparison_rate)
+    visible = ordered[:10]
+    rate_limits = tuple(dict.fromkeys(filter(None, (chaos.rate_limit, divine.rate_limit))))
+    return PriceResult(
+        chaos.league,
+        f"{chaos.query_id}+{divine.query_id}",
+        chaos.total + divine.total,
+        visible,
+        " / ".join(rate_limits),
+        # The official site has no single URL that represents this local OR search.
+        "",
+        chaos.cached or divine.cached,
+        (),
+        len(visible),
+        chaos.authenticated and divine.authenticated,
+        ("chaos", "divine"),
+        comparison_rate,
+        (chaos, divine),
+    )
+
+
+def _ordered_chaos_divine_listings(
+    results: tuple[PriceResult, ...],
+    comparison_rate: float | None,
+) -> tuple[PriceListing, ...]:
+    listings = _group_price_listings([
+        listing for result in results for listing in result.listings
+    ])
+
+    def equivalent_price(listing: PriceListing) -> tuple[int, float, str]:
+        if comparison_rate is not None:
+            amount = (
+                listing.amount * comparison_rate
+                if listing.currency == "divine"
+                else listing.amount
+            )
+            return 0, amount, listing.currency
+        # A rate failure must not hide either search. Keep each currency internally
+        # sorted while making the absence of cross-currency ordering explicit.
+        return (0 if listing.currency == "chaos" else 1), listing.amount, listing.currency
+
+    return tuple(sorted(listings, key=equivalent_price))
+
+
+def search_prices(
+    item: ParsedItem,
+    league: str,
+    *,
+    comparison_rate_resolver: Callable[[str], float | None] | None = None,
+    **options,
+) -> PriceResult:
+    """Search Trade2, emulating Chaos-or-Divine with two official queries."""
+    if options.get("trade_currency", "any") != "chaos_divine":
+        return _search_prices_single(item, league, **options)
+
+    shared = dict(options)
+    shared["trade_currency"] = "chaos"
+    chaos = _search_prices_single(item, league, **shared)
+    shared["trade_currency"] = "divine"
+    divine = _search_prices_single(item, league, **shared)
+    cancelled = options.get("cancelled")
+    if callable(cancelled) and cancelled():
+        raise TradeSearchCancelled
+    resolver = comparison_rate_resolver or _default_divine_chaos_rate
+    comparison_rate = resolver(league)
+    if callable(cancelled) and cancelled():
+        raise TradeSearchCancelled
+    return _merge_chaos_divine_results(chaos, divine, comparison_rate)
+
+
+def _search_prices_authenticated_single(
     item: ParsedItem,
     league: str,
     *,
@@ -1517,8 +1648,60 @@ def search_prices_authenticated(
     )
 
 
+def search_prices_authenticated(
+    item: ParsedItem,
+    league: str,
+    *,
+    browser_request=None,
+    cancelled: Callable[[], bool] | None = None,
+    comparison_rate_resolver: Callable[[str], float | None] | None = None,
+    **options,
+) -> PriceResult:
+    """Run one or two read-only searches through the authenticated bridge."""
+    if options.get("trade_currency", "any") != "chaos_divine":
+        return _search_prices_authenticated_single(
+            item, league, browser_request=browser_request,
+            cancelled=cancelled, **options,
+        )
+
+    shared = dict(options)
+    shared["trade_currency"] = "chaos"
+    chaos = _search_prices_authenticated_single(
+        item, league, browser_request=browser_request,
+        cancelled=cancelled, **shared,
+    )
+    shared["trade_currency"] = "divine"
+    divine = _search_prices_authenticated_single(
+        item, league, browser_request=browser_request,
+        cancelled=cancelled, **shared,
+    )
+    if cancelled is not None and cancelled():
+        raise TradeSearchCancelled
+    resolver = comparison_rate_resolver or _default_divine_chaos_rate
+    comparison_rate = resolver(league)
+    if cancelled is not None and cancelled():
+        raise TradeSearchCancelled
+    return _merge_chaos_divine_results(chaos, divine, comparison_rate)
+
+
 def fetch_additional_prices(result: PriceResult) -> PriceResult:
     """Fetch candidates 11-20 for an existing PoE2 result and merge them."""
+    if result.component_results:
+        expanded_components = tuple(
+            fetch_additional_prices(component)
+            if component.has_additional_results
+            else component
+            for component in result.component_results
+        )
+        visible = _ordered_chaos_divine_listings(
+            expanded_components, result.comparison_rate,
+        )[:20]
+        return replace(
+            result,
+            listings=visible,
+            component_results=(),
+            fetched_count=len(visible),
+        )
     ids = tuple(result.next_result_ids[:10])
     if not ids:
         return result

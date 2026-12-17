@@ -20,6 +20,7 @@ _AUGMENT_CATEGORY_BY_CATEGORY = {
     "sceptre": "Sceptre", "one_mace": "One Hand Mace", "two_mace": "Two Hand Mace",
     "one_sword": "One Hand Sword", "two_sword": "Two Hand Sword",
     "one_axe": "One Hand Axe", "two_axe": "Two Hand Axe", "dagger": "Dagger",
+    "trap": "Trap",
     "focus": "Focus", "buckler": "Buckler", "shield": "Shield",
     "body_armour": "Body Armour", "helmet": "Helmet", "gloves": "Gloves",
     "boots": "Boots", "talisman": "Talisman",
@@ -179,6 +180,10 @@ _LABELS = {
     "レアリティ": "rarity",
 }
 _ITEM_LEVEL = re.compile(r"^(?:Item Level|アイテムレベル):\s*(\d+)\s*$")
+_UNIDENTIFIED_TIER_LINE = re.compile(
+    r"^(?:Unidentified|未鑑定)\s*[（(]\s*(?:Tier|ティア)\s*[:：]?\s*(\d+)\s*[）)]$",
+    re.IGNORECASE,
+)
 _CLASS_CATEGORY = {
     "Currency": "currency",
     "カレンシー": "currency",
@@ -214,6 +219,7 @@ _CLASS_CATEGORY = {
     "One Hand Axes": "one_axe", "片手斧": "one_axe",
     "Two Hand Axes": "two_axe", "両手斧": "two_axe",
     "Daggers": "dagger", "短剣": "dagger",
+    "Traps": "trap", "Trap": "trap", "トラップ": "trap",
     "Talismans": "talisman", "Talisman": "talisman", "タリスマン": "talisman",
     "Bucklers": "buckler", "バックラー": "buckler",
     "Shields": "shield", "盾": "shield",
@@ -225,6 +231,7 @@ _CLASS_CATEGORY = {
     "Rings": "ring", "指輪": "ring",
     "Amulets": "amulet", "アミュレット": "amulet",
     "Belts": "belt", "ベルト": "belt",
+    "Coins": "coin", "Coin": "coin", "コイン": "coin",
     "Charms": "charm", "Charm": "charm", "チャーム": "charm",
     "Tablets": "tablet", "Tablet": "tablet", "石板": "tablet", "タブレット": "tablet",
     "Relics": "relic", "Relic": "relic", "レリック": "relic",
@@ -256,10 +263,12 @@ TRADE_CATEGORY_BY_CATEGORY = {
     "sceptre": "weapon.sceptre", "one_mace": "weapon.onemace", "two_mace": "weapon.twomace",
     "one_sword": "weapon.onesword", "two_sword": "weapon.twosword",
     "one_axe": "weapon.oneaxe", "two_axe": "weapon.twoaxe", "dagger": "weapon.dagger",
+    "trap": "weapon.trap",
     "buckler": "armour.buckler", "shield": "armour.shield", "body_armour": "armour.chest",
     "helmet": "armour.helmet", "gloves": "armour.gloves", "boots": "armour.boots",
     "quiver": "armour.quiver", "ring": "accessory.ring", "amulet": "accessory.amulet",
     "belt": "accessory.belt",
+    "coin": "accessory",
     "charm": "flask.charm",
     "life_flask": "flask.life",
     "mana_flask": "flask.mana",
@@ -285,13 +294,13 @@ TRADE_CATEGORY_BY_CATEGORY = {
 _LOCAL_AFFIX_CATEGORIES = {
     "bow", "focus", "crossbow", "spear", "flail", "staff", "quarterstaff",
     "wand", "sceptre", "one_mace", "two_mace", "one_sword", "two_sword",
-    "one_axe", "two_axe", "dagger", "talisman", "buckler", "shield", "body_armour",
+    "one_axe", "two_axe", "dagger", "trap", "talisman", "buckler", "shield", "body_armour",
     "helmet", "gloves", "boots", "quiver",
 }
 _WEAPON_LOCAL_AFFIX_CATEGORIES = {
     "bow", "crossbow", "spear", "flail", "staff", "quarterstaff", "wand",
     "sceptre", "one_mace", "two_mace", "one_sword", "two_sword", "one_axe",
-    "two_axe", "dagger", "talisman",
+    "two_axe", "dagger", "trap", "talisman",
 }
 _ARMOUR_LOCAL_AFFIX_CATEGORIES = {
     "focus", "buckler", "shield", "body_armour", "helmet", "gloves", "boots",
@@ -514,7 +523,9 @@ def _roll_bounds(text: str) -> tuple[float | None, float | None, int | None]:
     # Only expose the convenience slider when larger values are unambiguously
     # beneficial. Ambiguous/inverted lines remain editable as normal min/max.
     lowered = text.casefold()
-    negative_markers = ("reduced", "less", "減少", "低下", "失う", "受ける")
+    negative_markers = (
+        "reduced", "less", "slower", "減少", "低下", "遅く", "失う", "受ける",
+    )
     better = None if any(marker in lowered for marker in negative_markers) else 1
     return minimum, maximum, better
 
@@ -523,8 +534,6 @@ def _mod_kind_from_heading(heading: str, previous: str | None) -> str | None:
     lowered = heading.casefold()
     if "冒涜" in heading or "desecrated" in lowered:
         return "desecrated"
-    if "聖別" in heading or "sanctified" in lowered:
-        return "sanctified"
     if "破砕" in heading or "フラクチャー" in heading or "fractured" in lowered:
         return "fractured"
     if "クラフト" in heading or "crafted" in lowered:
@@ -905,9 +914,17 @@ def parse_item_text(text: str) -> ParsedItem:
             "PoE2 identity未取得: 先頭区画にアイテム名またはベース名がありません"
         )
     category = _CLASS_CATEGORY.get(item_class)
-    unidentified = any(
-        line.strip() in {"Unidentified", "未鑑定"} for line in text.splitlines()
-    )
+    unidentified = False
+    unidentified_tier = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if line in {"Unidentified", "未鑑定"}:
+            unidentified = True
+            continue
+        unidentified_tier_match = _UNIDENTIFIED_TIER_LINE.fullmatch(line)
+        if unidentified_tier_match:
+            unidentified = True
+            unidentified_tier = int(unidentified_tier_match.group(1))
     if not item_class and rarity == "gem" and len(identity_lines) == 1:
         # PoE2 omits Item Class for Meta Gems. EE2 accepts this nameplate shape
         # without inspecting the later tag section. Keep the identity lookup
@@ -1140,6 +1157,7 @@ def parse_item_text(text: str) -> ParsedItem:
                 re.search(r"\breduced\b", line, re.IGNORECASE) is not None
                 or re.search(r"\bfewer\b", line, re.IGNORECASE) is not None
                 or "減少する" in line or "低下する" in line or "少なくなる" in line
+                or "遅く復活する" in line
             )
             if is_negated_match:
                 if roll_min is not None and roll_max is not None:
@@ -1176,6 +1194,7 @@ def parse_item_text(text: str) -> ParsedItem:
         flags=tuple(sorted(flags)),
         raw_text=text,
         augment_count=augment_count,
+        unidentified_tier=unidentified_tier,
     )
     if identity_namespace == "ITEM":
         refined = _refine_base_identity(

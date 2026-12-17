@@ -60,6 +60,38 @@ _FEWER_SURROUNDED_EN_PATTERN = re.compile(
     r"^Require (\d+(?:\.\d+)?) fewer enemies to be Surrounded$",
     re.IGNORECASE,
 )
+_MINION_REVIVE_SLOWER_JA_PATTERN = re.compile(
+    r"^ミニオンは(\d+(?:\.\d+)?)%遅く復活する$"
+)
+_MINION_REVIVE_SLOWER_EN_PATTERN = re.compile(
+    r"^Minions Revive (\d+(?:\.\d+)?)% slower$", re.IGNORECASE,
+)
+_DAGGER_BLEEDING_JA_PATTERN = re.compile(
+    r"^この武器による奇襲ヒットは出血を付与する$"
+)
+_DAGGER_BLEEDING_EN_PATTERN = re.compile(
+    r"^Ambushing Hits with this weapon inflict Bleeding$", re.IGNORECASE,
+)
+_DAGGER_CORRUPTING_JA_PATTERN = re.compile(
+    r"^この武器による奇襲ヒットはヒット時に\s*与えたダメージの"
+    r"\d+(?:\.\d+)?%と同量の穢れた血を付与する$"
+)
+_DAGGER_CORRUPTING_EN_PATTERN = re.compile(
+    r"^Ambushing Hits with this Weapon inflict Corrupted Blood on\s*Hit equal to "
+    r"\d+(?:\.\d+)?% of Damage dealt$",
+    re.IGNORECASE,
+)
+_DAGGER_CORRUPTING_SHORT_JA_PATTERN = re.compile(
+    r"^与えたダメージの\d+(?:\.\d+)?%と同量の穢れた血を付与する$"
+)
+_DAGGER_CORRUPTING_EXPLICIT_JA_PATTERN = re.compile(
+    r"^奇襲ヒットはダメージの\d+(?:\.\d+)?%と同量の穢れた血を付与する$"
+)
+_DAGGER_CORRUPTING_EXPLICIT_EN_PATTERN = re.compile(
+    r"^Ambushing Hits inflict Corrupted Blood equal to "
+    r"\d+(?:\.\d+)?% of Damage$",
+    re.IGNORECASE,
+)
 
 
 @lru_cache(maxsize=1)
@@ -199,6 +231,13 @@ def _freeze_matcher_index(
     return {key: tuple(value) for key, value in index.items()}
 
 
+def _stat_text_templates(entry: dict):
+    """Yield canonical bilingual Stat text followed by reviewed legacy aliases."""
+    yield from (entry.get("text") or {}).values()
+    for aliases in (entry.get("text_aliases") or {}).values():
+        yield from aliases
+
+
 def stat_matchers() -> tuple[tuple[dict, re.Pattern], ...]:
     global _STAT_MATCHERS, _STAT_MATCHER_INDEX
     if _STAT_MATCHERS is not None:
@@ -211,7 +250,7 @@ def stat_matchers() -> tuple[tuple[dict, re.Pattern], ...]:
             for entry in stat_entries():
                 if entry.get("type") == "pseudo":
                     continue
-                for text in (entry.get("text") or {}).values():
+                for text in _stat_text_templates(entry):
                     if text:
                         template = str(text)
                         row = (entry, _template_pattern(template))
@@ -269,7 +308,7 @@ def local_stat_matchers() -> tuple[tuple[dict, re.Pattern], ...]:
             for entry in stat_entries():
                 if entry.get("type") == "pseudo":
                     continue
-                for template in (entry.get("text") or {}).values():
+                for template in _stat_text_templates(entry):
                     if not template:
                         continue
                     template = str(template)
@@ -314,7 +353,7 @@ def scoped_stat_matchers(category: str) -> tuple[tuple[dict, re.Pattern], ...]:
                 for entry in stat_entries():
                     if entry.get("type") == "pseudo":
                         continue
-                    for template in (entry.get("text") or {}).values():
+                    for template in _stat_text_templates(entry):
                         if not template:
                             continue
                         template = str(template)
@@ -396,6 +435,40 @@ def resolve_stat_line_candidates(
     )
     comparable = _UNSCALABLE_JA_PATTERN.sub("", comparable)
     comparable = _UNSCALABLE_EN_PATTERN.sub("", comparable)
+    # Dagger base implicits use compact in-game wording that differs from the
+    # current Trade2 templates. Bleeding is a guaranteed 100% chance, while
+    # Corrupting exposes a damage roll in detailed copy even though Trade2
+    # publishes only a boolean filter. Normalize only these exact base lines.
+    comparable = _DAGGER_BLEEDING_JA_PATTERN.sub(
+        "この武器による奇襲ヒットの出血付与確率 +100%", comparable,
+    )
+    comparable = _DAGGER_BLEEDING_EN_PATTERN.sub(
+        "Ambushing Hits with this weapon have +100% chance to inflict Bleeding",
+        comparable,
+    )
+    comparable = _DAGGER_CORRUPTING_JA_PATTERN.sub(
+        "この武器による奇襲ヒットは穢れを付与する", comparable,
+    )
+    comparable = _DAGGER_CORRUPTING_EN_PATTERN.sub(
+        "Ambushing Hits with this Weapon are Corrupting", comparable,
+    )
+    # Current Japanese detailed copy can omit the dagger-specific prefix from
+    # the base implicit, and explicit affixes expose their Corrupted Blood
+    # percentage even though Trade2 publishes both Stats as boolean filters.
+    # The shortened implicit wording is otherwise ambiguous, so only map these
+    # exact lines when the parser has already established the dagger category
+    # and modifier section.
+    if item_category == "dagger" and preferred_type == "implicit":
+        comparable = _DAGGER_CORRUPTING_SHORT_JA_PATTERN.sub(
+            "この武器による奇襲ヒットは穢れを付与する", comparable,
+        )
+    if item_category == "dagger" and preferred_type in {"explicit", "fractured"}:
+        comparable = _DAGGER_CORRUPTING_EXPLICIT_JA_PATTERN.sub(
+            "奇襲ヒットは穢れを付与する", comparable,
+        )
+        comparable = _DAGGER_CORRUPTING_EXPLICIT_EN_PATTERN.sub(
+            "Ambushing Hits are Corrupting", comparable,
+        )
     # Undying Hate's detailed Japanese copy uses a different wording from the
     # official Trade2 stat for the same third line.  Normalize only this exact
     # sentence so the preceding person name still selects the correct variant.
@@ -495,6 +568,19 @@ def resolve_stat_line_candidates(
         inverted = _FEWER_SURROUNDED_EN_PATTERN.sub(
             r"Require \1 additional enemies to be Surrounded",
             inverted,
+        )
+        if inverted != comparable:
+            resolved = collect(inverted, -1.0)
+    if not resolved:
+        # Bonemeld's negative roll is rendered by the client as a positive
+        # `slower` value, while Trade2 publishes only the canonical `faster`
+        # Stat. Convert only this exact bilingual wording and keep the Trade
+        # filter value negative.
+        inverted = _MINION_REVIVE_SLOWER_JA_PATTERN.sub(
+            r"ミニオンは\1%速く復活する", comparable,
+        )
+        inverted = _MINION_REVIVE_SLOWER_EN_PATTERN.sub(
+            r"Minions Revive \1% faster", inverted,
         )
         if inverted != comparable:
             resolved = collect(inverted, -1.0)

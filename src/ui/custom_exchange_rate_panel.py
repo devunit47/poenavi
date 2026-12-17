@@ -11,9 +11,11 @@ from decimal import ROUND_HALF_UP, Decimal
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPainter
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QToolTip,
     QVBoxLayout,
@@ -24,7 +26,7 @@ from src.ui.appearance import resolve_app_theme, theme_color, theme_font_size
 from src.poetore.exchange_catalog import exchange_catalog_by_id
 from src.poetore.exchange_icon_cache import ExchangeIconCache
 from src.poetore.exchange_rate_cache import ExchangeRateValueCache
-from src.poetore.exchange_rate_settings import ExchangeRatePairStore
+from src.poetore.exchange_rate_settings import MAX_RATE_PAIRS, ExchangeRatePairStore
 from src.poetore.official_exchange import OfficialExchangeShadowService, SyncCheckResult
 from src.ui.app_theme import POETORE_THEME
 from src.ui.dialog_theme import UI_METRICS
@@ -32,11 +34,76 @@ from src.ui.toolbar_button import ToolbarButton
 from src.ui.toolbar_icons import list_add_icon, reload_icon, trash_icon
 
 RATE_CHECK_INTERVAL_MSEC = 10 * 60 * 1000
+MAX_VISIBLE_RATE_ROWS = 6
+RATE_ROW_DISPLAY_MODES = (
+    ("auto", "自動"),
+    ("6", "6件"),
+    ("10", "10件"),
+    ("20", "20件"),
+)
+VALID_RATE_ROW_DISPLAY_MODES = frozenset(
+    mode for mode, _label in RATE_ROW_DISPLAY_MODES
+)
 _JST = timezone(timedelta(hours=9))
 _OFFICIAL_DATA_HELP = (
     "公式サイトの取引データを自動で取り込みます。\n"
     "データは1時間分ずつ、集計後に公開されます。"
 )
+
+SYNC_FAILURE_MESSAGES = {
+    "league_lookup": "リーグ一覧を取得できません（回線・DNS・VPN設定を確認）",
+    "invalid_request": (
+        "リーグ設定を確認してください（プライベートリーグは未対応です）"
+    ),
+    "clock_or_unpublished": (
+        "公式データの時刻が見つかりません（Windowsの日時を同期してください）"
+    ),
+    "rate_limited": (
+        "公式データへのアクセスが集中しています（時間を置いて再確認してください）"
+    ),
+    "access_denied": (
+        "公式データへの接続が拒否されました（VPN・プロキシ・セキュリティ設定を確認）"
+    ),
+    "service_unavailable": (
+        "公式データ配信側が一時停止しています（時間を置いて再確認してください）"
+    ),
+    "network": (
+        "公式データ配信先に接続できません（回線・DNS・VPN・セキュリティ設定を確認）"
+    ),
+    "tls": (
+        "公式データとの安全な接続に失敗しました（Windowsの日時と更新状態を確認）"
+    ),
+    "timeout": (
+        "公式データの取得がタイムアウトしました（回線を確認して再取得してください）"
+    ),
+    "storage_permission": (
+        "交換データを保存できません（PoENavi保存先の書き込み権限を確認）"
+    ),
+    "storage_full": "交換データを保存できません（ドライブの空き容量を確認）",
+    "storage_io": (
+        "交換データの保存中にエラーが発生しました（保存先ドライブを確認）"
+    ),
+    "invalid_response": (
+        "公式データの応答を読み取れませんでした（時間を置いて再確認してください）"
+    ),
+    "data_inconsistent": (
+        "交換データが不整合です（「最新データ確認」で再取得してください）"
+    ),
+    "unexpected": "交換データの取得に失敗しました（時間を置いて再確認してください）",
+}
+
+NO_MARKET_DATA_MESSAGE = (
+    "リーグの交換データが見つかりません（リーグ設定・Windowsの日時を確認）"
+)
+
+
+def sync_result_message(result) -> str:
+    if result.status == "no_market_data":
+        return NO_MARKET_DATA_MESSAGE
+    return SYNC_FAILURE_MESSAGES.get(
+        result.failure_reason or "unexpected",
+        SYNC_FAILURE_MESSAGES["unexpected"],
+    )
 
 
 def format_display_rate(value: float) -> str:
@@ -54,6 +121,13 @@ def format_display_rate(value: float) -> str:
     integer, separator, fraction = text.partition(".")
     grouped = f"{int(integer):,}"
     return grouped + (separator + fraction if separator else "")
+
+
+def normalize_rate_row_display_mode(value: object) -> str:
+    """Return a safe persisted row-display mode."""
+    if isinstance(value, str) and value in VALID_RATE_ROW_DISPLAY_MODES:
+        return value
+    return "auto"
 
 
 class _PanelSignals(QObject):
@@ -196,6 +270,8 @@ class CustomExchangeRatePanel(QWidget):
         icon_cache: ExchangeIconCache,
         on_manage: Callable[[], None],
         on_rows_changed: Callable[[], None] | None = None,
+        display_mode: str = "auto",
+        on_display_mode_changed: Callable[[str], None] | None = None,
         refresh_callback: Callable[..., None] | None = None,
         actions_layout: QHBoxLayout | None = None,
     ):
@@ -208,6 +284,7 @@ class CustomExchangeRatePanel(QWidget):
         self.icon_cache = icon_cache
         self.on_manage = on_manage
         self.on_rows_changed = on_rows_changed or (lambda: None)
+        self.on_display_mode_changed = on_display_mode_changed or (lambda _mode: None)
         self.refresh_callback = refresh_callback or self.refresh
         self.catalog = exchange_catalog_by_id(poe_version)
         self.row_widgets: list[QWidget] = []
@@ -220,6 +297,9 @@ class CustomExchangeRatePanel(QWidget):
         self._manual_check = False
         self._active_check: object | None = None
         self._last_check: SyncCheckResult | None = None
+        self._collapsed = False
+        self._display_mode = normalize_rate_row_display_mode(display_mode)
+        self._visible_row_limit = MAX_VISIBLE_RATE_ROWS
         self._build_ui(actions_layout)
         self.render_rows()
         self.check_timer = QTimer(self)
@@ -266,6 +346,42 @@ class CustomExchangeRatePanel(QWidget):
         for button in (self.manage_button, self.refresh_button):
             actions_layout.addWidget(button)
 
+        title_row = QHBoxLayout()
+        title_row.addStretch()
+        self.display_mode_label = QLabel()
+        self.display_mode_label.setObjectName("customRateDisplayModeLabel")
+        self.display_mode_label.setStyleSheet(
+            f"color: {theme.text}; font-size: 12px;"
+        )
+        self.display_mode_label.setToolTip(
+            "自動はモニターの高さに合わせて表示件数を調整します"
+        )
+        title_row.addWidget(self.display_mode_label)
+        self.display_mode_combo = QComboBox()
+        self.display_mode_combo.setObjectName("customRateDisplayModeCombo")
+        self.display_mode_combo.setAccessibleName("交換レート一覧の表示件数")
+        self.display_mode_combo.setMinimumWidth(72)
+        self.display_mode_combo.setToolTip(
+            "一覧に同時表示する件数。画面に収まらない場合はスクロールします"
+        )
+        for mode, label in RATE_ROW_DISPLAY_MODES:
+            self.display_mode_combo.addItem(label, mode)
+        selected_index = self.display_mode_combo.findData(self._display_mode)
+        self.display_mode_combo.setCurrentIndex(selected_index)
+        self.display_mode_combo.currentIndexChanged.connect(
+            lambda _index: self._display_mode_selected()
+        )
+        title_row.addWidget(self.display_mode_combo)
+        self.collapse_button = QPushButton("一覧を隠す")
+        self.collapse_button.setObjectName("customRateCollapseButton")
+        self.collapse_button.setMinimumWidth(84)
+        self.collapse_button.setFocusPolicy(Qt.NoFocus)
+        self.collapse_button.setAccessibleName("交換レート一覧を折りたたむ")
+        self.collapse_button.setToolTip("交換レート一覧を折りたたむ")
+        self.collapse_button.clicked.connect(self._toggle_collapsed)
+        title_row.addWidget(self.collapse_button)
+        root.addLayout(title_row)
+
         content = QWidget()
         content.setProperty("themeLayoutManaged", True)
         content_layout = QVBoxLayout(content)
@@ -294,6 +410,46 @@ class CustomExchangeRatePanel(QWidget):
                                            UI_METRICS.overlay_margin, UI_METRICS.control_gap)
         self.rows_layout.setSpacing(UI_METRICS.inline_gap)
         content_layout.addWidget(self.card)
+
+    def _display_mode_selected(self) -> None:
+        mode = normalize_rate_row_display_mode(
+            self.display_mode_combo.currentData()
+        )
+        if mode == self._display_mode:
+            return
+        self._display_mode = mode
+        self.on_display_mode_changed(mode)
+        self.on_rows_changed()
+
+    def _toggle_collapsed(self) -> None:
+        self._collapsed = not self._collapsed
+        expanded = not self._collapsed
+        self.scroll_area.setVisible(expanded)
+        self.collapse_button.setText("一覧を隠す" if expanded else "一覧を表示")
+        action = "折りたたむ" if expanded else "展開"
+        self.collapse_button.setAccessibleName(f"交換レート一覧を{action}")
+        self.collapse_button.setToolTip(f"交換レート一覧を{action}")
+        self.on_rows_changed()
+
+    @property
+    def is_collapsed(self) -> bool:
+        return self._collapsed
+
+    @property
+    def max_visible_rows(self) -> int:
+        return self._visible_row_limit
+
+    @property
+    def preferred_visible_rows(self) -> int:
+        if self._display_mode == "auto":
+            return MAX_RATE_PAIRS
+        return int(self._display_mode)
+
+    def set_visible_row_limit(self, value: int) -> None:
+        value = max(1, min(MAX_RATE_PAIRS, int(value)))
+        if value == self._visible_row_limit:
+            return
+        self._visible_row_limit = value
 
     def render_rows(self) -> None:
         while self.rows_layout.count():
@@ -371,6 +527,7 @@ class CustomExchangeRatePanel(QWidget):
             for rate in rates:
                 rate.set_shared_text_width(width)
         self.card.setVisible(bool(pairs))
+        self.display_mode_label.setText(f"交換レート（{len(pairs)}件）　表示")
 
         self._render_refresh_status(league, latest_cached_at)
         self.on_rows_changed()
@@ -387,11 +544,14 @@ class CustomExchangeRatePanel(QWidget):
                     messages.append("このリーグにはまだ取引データがありません。")
                 case "no_new_data":
                     messages.append("新しいデータはまだ公開されていません。")
+                case "failed" if self._last_check.failure_reason:
+                    messages.append(sync_result_message(self._last_check))
                 case "failed":
                     messages.extend((
                         "取引データを取得できませんでした。",
                         "しばらくしてから再度お試しください。",
                     ))
+
 
         state = self.service.sync_state(self.poe_version, league)
         if state.available and state.end_hour is not None:
@@ -523,7 +683,9 @@ class CustomExchangeRatePanel(QWidget):
         )
 
     def refresh_failed(self) -> None:
-        result = SyncCheckResult("failed", self.poe_version, self.league_getter(), None)
+        result = SyncCheckResult(
+            "failed", self.poe_version, self.league_getter(), None, failure_reason="league_lookup"
+        )
         self._finish_refresh(result)
 
     def _sync_checked(self, request: object, result: SyncCheckResult) -> None:

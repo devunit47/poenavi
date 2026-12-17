@@ -52,9 +52,27 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements-build.txt
 
+      - name: Prepare approved updater
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP "PoENaviUpdater-approved.exe"
+          .\scripts\prepare_approved_updater.ps1 -OutputPath $path -Python python
+          $manifest = Get-Content .\scripts\approved_updater.json -Raw | ConvertFrom-Json
+          "POENAVI_UPDATER_OVERRIDE=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "POENAVI_UPDATER_OVERRIDE_SHA256=$($manifest.updater_sha256)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "POENAVI_UPDATER_FILE_VERSION=$($manifest.file_version)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build release assets
         shell: pwsh
-        run: .\scripts\build_release.ps1 -Python python
+        run: |
+          $parameters = @{ Python = "python" }
+          if (-not [string]::IsNullOrWhiteSpace($env:POENAVI_UPDATER_OVERRIDE)) {
+            $parameters.UpdaterOverride = $env:POENAVI_UPDATER_OVERRIDE
+            $parameters.UpdaterOverrideSha256 = $env:POENAVI_UPDATER_OVERRIDE_SHA256
+          }
+          .\scripts\build_release.ps1 @parameters
 
       - name: Verify executable metadata
         shell: pwsh
@@ -65,11 +83,20 @@ jobs:
             if ($metadata.ProductName -ne "PoENavi") {
               throw "$path has unexpected ProductName: $($metadata.ProductName)"
             }
-            if ($metadata.ProductVersion -ne $expectedVersion) {
+            $expectedExecutableVersion = if ($path -like "*PoENaviUpdater.exe") {
+              $env:POENAVI_UPDATER_FILE_VERSION
+            } else { $expectedVersion }
+            if ($metadata.ProductVersion -ne $expectedExecutableVersion) {
               throw "$path has unexpected ProductVersion: $($metadata.ProductVersion)"
             }
-            if ($metadata.FileVersion -ne $expectedVersion) {
+            if ($metadata.FileVersion -ne $expectedExecutableVersion) {
               throw "$path has unexpected FileVersion: $($metadata.FileVersion)"
+            }
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:POENAVI_UPDATER_OVERRIDE)) {
+            $actual = (Get-FileHash "dist\PoENavi\PoENaviUpdater.exe" -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $env:POENAVI_UPDATER_OVERRIDE_SHA256) {
+              throw "Approved updater hash mismatch after packaging: $actual"
             }
           }
 

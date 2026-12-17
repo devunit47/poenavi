@@ -160,8 +160,11 @@ class UpdateProgressDialog(QDialog):
         self.setWindowTitle("ぽえなび アップデート")
         self.setModal(True)
         apply_dialog_theme(self, _update_message_theme(parent))
+        self.setMinimumWidth(360)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
         self.label = QLabel(f"v{version} をダウンロードしています…")
         self.progress = QProgressBar()
         self.cancel_button = QPushButton("キャンセル")

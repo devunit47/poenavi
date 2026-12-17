@@ -15,9 +15,55 @@ SOURCE_LOCK = ROOT / "scripts" / "poetore-poe2-sources.lock.json"
 OUTPUT = ROOT / "data" / "poetore" / "poe2"
 IDENTITY_JAPANESE_OVERRIDES = ROOT / "scripts" / "poetore-poe2-identity-japanese-overrides.json"
 RELATED_JAPANESE_OVERRIDES = ROOT / "scripts" / "poetore-poe2-related-japanese-overrides.json"
+V0165_REVIEWED_OVERRIDES = ROOT / "scripts" / "poetore-poe2-v0165-reviewed-overrides.json"
+DAGGER_REVIEWED_OVERRIDES = ROOT / "scripts" / "poetore-poe2-dagger-reviewed-overrides.json"
+GEM_REVIEWED_OVERRIDES = ROOT / "scripts" / "poetore-poe2-gem-reviewed-overrides.json"
+UNIQUE_REVIEWED_OVERRIDES = ROOT / "scripts" / "poetore-poe2-unique-reviewed-overrides.json"
+ALL_CATEGORY_REVIEWED_OVERRIDES = (
+    ROOT / "scripts" / "poetore-poe2-all-category-reviewed-overrides.json"
+)
+DESECRATION_REVIEWED_STATS = (
+    ROOT / "scripts" / "poetore-poe2-desecration-reviewed-stats.json"
+)
+V0165_REVIEWED_STAT_TEXTS = (
+    ROOT / "scripts" / "poetore-poe2-v0165-reviewed-stat-texts.json"
+)
+V101_REVIEWED_OVERRIDES = (
+    ROOT / "scripts" / "poetore-poe2-v101-reviewed-overrides.json"
+)
 EE2_SOUL_CORE_REVISION = "cf58adf17a06fe453da47f3672803a33594abcf6"
 EE2_REPOSITORY = "Kvan7/Exiled-Exchange-2"
 IDENTITY_REVIEW_REPORT = ROOT / "build" / "poe2-identity-review.json"
+OFFICIAL_TRAP_SOURCE = {
+    "component": "PoE2 1.0 Trap identities, category, and Stats",
+    "verified_at": "2026-12-12T07:25:00+00:00",
+    "endpoints": {
+        "items_en": {
+            "url": "https://www.pathofexile.com/api/trade2/data/items",
+            "sha256": "270bb7b7d8cb5e8cd8af4ab697457e88f8f6b27d23be51153e73707b75fcf6ab",
+        },
+        "items_ja": {
+            "url": "https://jp.pathofexile.com/api/trade2/data/items",
+            "sha256": "938241eaa539b51d49cd5224c0d6fa502559692dd90f84428793a6338e8a4c0a",
+        },
+        "stats_en": {
+            "url": "https://www.pathofexile.com/api/trade2/data/stats",
+            "sha256": "83bb419f575306d9090582842b5d97428b3286ca5c7687e9dfa188ead7b439ce",
+        },
+        "stats_ja": {
+            "url": "https://jp.pathofexile.com/api/trade2/data/stats",
+            "sha256": "b843b0a3219b353c3512461672508a8cdd899c9af5695a6340af1c68aeb69a7e",
+        },
+        "filters_en": {
+            "url": "https://www.pathofexile.com/api/trade2/data/filters",
+            "sha256": "6730432c3bc88eea1b9269bc4a1580ffc1ddd8069d450fe5948b5e21b4feddb2",
+        },
+        "filters_ja": {
+            "url": "https://jp.pathofexile.com/api/trade2/data/filters",
+            "sha256": "e6938a99eaf29d5361e5f71c5bfea67ab38fe1266b16c8518f06129b543bac22",
+        },
+    },
+}
 EE2_SOUL_CORE_IDENTITIES = {
     "Atziri's Soul Core of Alacrity", "Atziri's Soul Core of Devotion",
     "Atziri's Soul Core of Inoculation", "Atziri's Soul Core of Vitality",
@@ -103,6 +149,149 @@ EE2_SOUL_CORE_OFFICIAL_STATS = {
     },
 }
 REVIEWED_OFFICIAL_STAT_OVERRIDES = {
+    # Trade2 publishes the weapon-local and global Critical Hit Chance Stats
+    # with identical visible text.  Keep the verified weapon Stat annotated as
+    # Local internally so the parser can select it from the item category.
+    "explicit.stat_2375316951": {
+        "type": "explicit", "text": {
+            "en": "#% increased Critical Hit Chance (Local)",
+            "ja": "クリティカルヒット率が#%増加する (ローカル)",
+        },
+    },
+    "fractured.stat_2375316951": {
+        "type": "fractured", "text": {
+            "en": "#% increased Critical Hit Chance (Local)",
+            "ja": "クリティカルヒット率が#%増加する (ローカル)",
+        },
+    },
+    "crafted.stat_2375316951": {
+        "type": "crafted", "text": {
+            "en": "#% increased Critical Hit Chance (Local)",
+            "ja": "クリティカルヒット率が#%増加する (ローカル)",
+        },
+    },
+    "explicit.stat_3348123876": {
+        "type": "explicit", "text": {
+            "en": "#% of Elemental Damage taken Recouped as Life",
+            "ja": "受けた元素ダメージの#%をライフとして回収する",
+        },
+    },
+    "fractured.stat_3348123876": {
+        "type": "fractured", "text": {
+            "en": "#% of Elemental Damage taken Recouped as Life",
+            "ja": "受けた元素ダメージの#%をライフとして回収する",
+        },
+    },
+    "explicit.stat_2081918629": {
+        "type": "explicit", "text": {
+            "en": "#% increased effect of Socketed Augment Items",
+            "ja": "ソケットされているオーグメントの効果が#%増加する",
+        },
+    },
+    "fractured.stat_2081918629": {
+        "type": "fractured", "text": {
+            "en": "#% increased effect of Socketed Augment Items",
+            "ja": "ソケットされているオーグメントの効果が#%増加する",
+        },
+    },
+    "crafted.stat_2081918629": {
+        "type": "crafted", "text": {
+            "en": "#% increased effect of Socketed Augment Items",
+            "ja": "ソケットされているオーグメントの効果が#%増加する",
+        },
+    },
+    "explicit.stat_2941585404": {
+        "type": "explicit", "text": {
+            "en": "#% increased Trap Damage",
+            "ja": "トラップダメージが#%増加する",
+        },
+    },
+    "explicit.stat_3417757416": {
+        "type": "explicit", "text": {
+            "en": "#% increased Cooldown Recovery Rate for throwing Traps",
+            "ja": "トラップ投擲のクールダウン解消レートが#%増加する",
+        },
+    },
+    "explicit.stat_836472423": {
+        "type": "explicit", "text": {
+            "en": "Small Passive Skills in Radius also grant #% increased Trap Damage",
+            "ja": "範囲内のスモールパッシブスキルはトラップダメージが#%増加するも付与する",
+        },
+    },
+    "explicit.stat_1010044143": {
+        "type": "explicit", "text": {
+            "en": "# to Trap Limit", "ja": "トラップの上限 #",
+        },
+    },
+    "explicit.stat_93265040": {
+        "type": "explicit", "text": {
+            "en": "Notable Passive Skills in Radius also grant #% increased Cooldown Recovery Rate for throwing Traps",
+            "ja": "範囲内のノータブルパッシブスキルはトラップ投擲のクールダウン解消レートが#%増加するも付与する",
+        },
+    },
+    "explicit.stat_239953100": {
+        "type": "explicit", "text": {
+            "en": "# to Level of all Trap Skills",
+            "ja": "全てのトラップスキルのレベル #",
+        },
+    },
+    "implicit.stat_4001105802": {
+        "type": "implicit", "text": {
+            "en": "Skills which Throw Traps have +# Cooldown Use",
+            "ja": "トラップを投げるスキルのクールダウン使用回数 +#回",
+        },
+    },
+    "implicit.stat_1010044143": {
+        "type": "implicit", "text": {
+            "en": "# to Trap Limit", "ja": "トラップの上限 #",
+        },
+    },
+    "implicit.stat_3394747091": {
+        "type": "implicit", "text": {
+            "en": "Trap Rearm time is # second",
+            "ja": "トラップの再武装時間は#秒",
+        },
+    },
+    "implicit.stat_138409382": {
+        "type": "implicit", "text": {
+            "en": "Traps have #% Surpassing Chance to Rearm",
+            "ja": "トラップは#%の超過可能確率で再武装する",
+        },
+    },
+    "fractured.stat_1010044143": {
+        "type": "fractured", "text": {
+            "en": "# to Trap Limit", "ja": "トラップの上限 #",
+        },
+    },
+    "fractured.stat_3417757416": {
+        "type": "fractured", "text": {
+            "en": "#% increased Cooldown Recovery Rate for throwing Traps",
+            "ja": "トラップ投擲のクールダウン解消レートが#%増加する",
+        },
+    },
+    "fractured.stat_239953100": {
+        "type": "fractured", "text": {
+            "en": "# to Level of all Trap Skills",
+            "ja": "全てのトラップスキルのレベル #",
+        },
+    },
+    "desecrated.stat_3417757416": {
+        "type": "desecrated", "text": {
+            "en": "#% increased Cooldown Recovery Rate for throwing Traps",
+            "ja": "トラップ投擲のクールダウン解消レートが#%増加する",
+        },
+    },
+    "desecrated.stat_239953100": {
+        "type": "desecrated", "text": {
+            "en": "# to Level of all Trap Skills",
+            "ja": "全てのトラップスキルのレベル #",
+        },
+    },
+    "desecrated.stat_1010044143": {
+        "type": "desecrated", "text": {
+            "en": "# to Trap Limit", "ja": "トラップの上限 #",
+        },
+    },
     "explicit.stat_3520418269": {
         "type": "explicit", "text": {
             "en": "Monsters from Verisium Remnants drop #% increased Verisium",
@@ -175,6 +364,7 @@ EE2_WEAPON_CATEGORIES = [
     "Bow", "Claw", "Crossbow", "Dagger", "Flail", "One Hand Axe",
     "One Hand Mace", "One Hand Sword", "Spear", "Talisman", "Two Hand Axe",
     "Two Hand Mace", "Two Hand Sword", "Warstaff", "Wand", "Staff", "Sceptre",
+    "Trap",
 ]
 EE2_SOUL_CORE_EXTRA_AUGMENTS = {
     "Jiquani's Soul Core of Targeting": {
@@ -257,6 +447,240 @@ def _related_identity_aliases() -> dict[str, str]:
 def _identity_japanese_overrides() -> tuple[dict, ...]:
     payload = json.loads(IDENTITY_JAPANESE_OVERRIDES.read_text(encoding="utf-8"))
     return tuple(payload.get("overrides", ()))
+
+
+def _v0165_reviewed_overrides() -> dict:
+    payload = json.loads(V0165_REVIEWED_OVERRIDES.read_text(encoding="utf-8"))
+    if payload.get("schema_version") != 1:
+        raise ValueError("unsupported v0.16.5 reviewed override schema")
+    return payload
+
+
+def _v0165_source(payload: dict) -> dict:
+    source = payload["source"]
+    return {
+        "component": "PoE2 1.0 reviewed identities and Stats",
+        "verified_at": source["verified_at"],
+        "ee2": {
+            "repository": source["ee2_repository"],
+            "from": source["ee2_from"],
+            "to": source["ee2_to"],
+        },
+        "endpoints": source["official"],
+    }
+
+
+def _dagger_reviewed_overrides() -> dict:
+    payload = json.loads(DAGGER_REVIEWED_OVERRIDES.read_text(encoding="utf-8"))
+    if payload.get("schema_version") != 1:
+        raise ValueError("unsupported dagger reviewed override schema")
+    return payload
+
+
+def _dagger_source(payload: dict) -> dict:
+    source = payload["source"]
+    return {
+        "component": "PoE2 1.0 reviewed Dagger identities and Stats",
+        "verified_at": source["verified_at"],
+        "endpoints": source["official"],
+        "classification_cross_check": source["classification_cross_check"],
+    }
+
+
+def _gem_reviewed_overrides() -> dict:
+    payload = json.loads(GEM_REVIEWED_OVERRIDES.read_text(encoding="utf-8"))
+    if payload.get("schema_version") != 1:
+        raise ValueError("unsupported gem reviewed override schema")
+    return payload
+
+
+def _gem_source(payload: dict) -> dict:
+    source = payload["source"]
+    return {
+        "component": "PoE2 1.0 reviewed Gem identities",
+        "verified_at": source["verified_at"],
+        "endpoints": source["official"],
+        "baseline": source["baseline"],
+        "alignment": source["alignment"],
+        "classification_cross_check": source["classification_cross_check"],
+    }
+
+
+def _unique_reviewed_overrides() -> dict:
+    payload = json.loads(UNIQUE_REVIEWED_OVERRIDES.read_text(encoding="utf-8"))
+    if payload.get("schema_version") != 1:
+        raise ValueError("unsupported unique reviewed override schema")
+    return payload
+
+
+def _unique_source(payload: dict) -> dict:
+    source = payload["source"]
+    return {
+        "component": "PoE2 1.0 reviewed Unique identities and Stats",
+        "verified_at": source["verified_at"],
+        "endpoints": source["official"],
+        "alignment": source["alignment"],
+        "classification_cross_check": source["classification_cross_check"],
+    }
+
+
+def _all_category_reviewed_overrides() -> dict:
+    payload = json.loads(ALL_CATEGORY_REVIEWED_OVERRIDES.read_text(encoding="utf-8"))
+    if payload.get("schema_version") != 1:
+        raise ValueError("unsupported all-category reviewed override schema")
+    return payload
+
+
+def _all_category_source(payload: dict) -> dict:
+    source = payload["source"]
+    return {
+        "component": "PoE2 1.0 reviewed all-category identities",
+        "verified_at": source["verified_at"],
+        "endpoints": source["official"],
+        "alignment": source["alignment"],
+        "classification_cross_check": source["poe2db"],
+    }
+
+
+def _desecration_reviewed_stats() -> dict:
+    payload = json.loads(DESECRATION_REVIEWED_STATS.read_text(encoding="utf-8"))
+    if payload.get("schema_version") != 1:
+        raise ValueError("unsupported desecration reviewed Stat schema")
+    entries = payload.get("stat_entries")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("desecration reviewed Stats must not be empty")
+    ids = [row.get("id") for row in entries]
+    if not all(ids) or len(ids) != len(set(ids)):
+        raise ValueError("desecration reviewed Stat ids must be present and unique")
+    for row in entries:
+        text = row.get("text") or {}
+        if not all(isinstance(text.get(language), str) and text[language]
+                   for language in ("en", "ja")):
+            raise ValueError("desecration reviewed Stats require bilingual text")
+        aliases = row.get("text_aliases") or {}
+        if any(
+            language not in {"en", "ja"}
+            or not isinstance(values, list)
+            or not values
+            or not all(isinstance(value, str) and value for value in values)
+            or any(value.count("#") != text[language].count("#") for value in values)
+            for language, values in aliases.items()
+        ):
+            raise ValueError(
+                "desecration reviewed Stat aliases must preserve numeric placeholders"
+            )
+    return payload
+
+
+def _v0165_reviewed_stat_texts() -> dict:
+    payload = json.loads(V0165_REVIEWED_STAT_TEXTS.read_text(encoding="utf-8"))
+    if payload.get("schema_version") != 1:
+        raise ValueError("unsupported v0.16.5 reviewed Stat text schema")
+    entries = payload.get("stat_entries")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("v0.16.5 reviewed Stat texts must not be empty")
+    ids = [row.get("id") for row in entries]
+    if not all(ids) or len(ids) != len(set(ids)):
+        raise ValueError("v0.16.5 reviewed Stat text ids must be present and unique")
+    for row in entries:
+        text = row.get("text") or {}
+        if not all(isinstance(text.get(language), str) and text[language]
+                   for language in ("en", "ja")):
+            raise ValueError("v0.16.5 reviewed Stats require bilingual text")
+        aliases = row.get("text_aliases") or {}
+        if any(
+            language not in {"en", "ja"}
+            or not isinstance(values, list)
+            or not values
+            or not all(isinstance(value, str) and value for value in values)
+            or any(value.count("#") != text[language].count("#") for value in values)
+            for language, values in aliases.items()
+        ):
+            raise ValueError(
+                "v0.16.5 reviewed Stat aliases must preserve numeric placeholders"
+            )
+    return payload
+
+
+def _v0165_stat_text_source(payload: dict) -> dict:
+    source = payload["source"]
+    return {
+        "component": source["component"],
+        "verified_at": source["verified_at"],
+        "ee2": source["ee2"],
+        "official": source["official"],
+        "selection": source["selection"],
+        "audit_detail_sha256": source["audit_detail_sha256"],
+    }
+
+
+def _v101_reviewed_overrides() -> dict:
+    payload = json.loads(V101_REVIEWED_OVERRIDES.read_text(encoding="utf-8"))
+    if payload.get("schema_version") != 1:
+        raise ValueError("unsupported v1.0.101 reviewed override schema")
+    identities = payload.get("identity_entries")
+    stats = payload.get("stat_entries")
+    augments = payload.get("augment_entries")
+    if not isinstance(identities, list) or len(identities) != 34:
+        raise ValueError("v1.0.101 reviewed identities must contain 34 rows")
+    identity_keys = {
+        (row.get("namespace"), row.get("ref_name"), row.get("base_ref", ""))
+        for row in identities
+    }
+    if len(identity_keys) != 33:
+        raise ValueError("v1.0.101 reviewed identities must contain 33 keys")
+    if not isinstance(stats, list) or len(stats) != 710:
+        raise ValueError("v1.0.101 reviewed Stats must contain 710 IDs")
+    if len({row.get("id") for row in stats}) != len(stats):
+        raise ValueError("v1.0.101 reviewed Stat IDs must be unique")
+    if not isinstance(augments, list) or len(augments) != 13:
+        raise ValueError("v1.0.101 reviewed Augments must contain 13 definitions")
+    if len({row.get("ref_name") for row in augments}) != len(augments):
+        raise ValueError("v1.0.101 reviewed Augment refNames must be unique")
+    for row in stats:
+        text = row.get("text") or {}
+        if not row.get("id") or not all(text.get(language) for language in ("en", "ja")):
+            raise ValueError("v1.0.101 reviewed Stats require IDs and bilingual text")
+    for row in augments:
+        if not row.get("ref_name") or not row.get("effects"):
+            raise ValueError("v1.0.101 reviewed Augments require effects")
+        for effect in row["effects"]:
+            text = effect.get("text") or {}
+            if (
+                not effect.get("categories")
+                or not effect.get("trade_ids")
+                or not all(text.get(language) for language in ("en", "ja"))
+                or "values" not in effect
+                or "socket_bound" not in effect
+            ):
+                raise ValueError("v1.0.101 reviewed Augment effects are incomplete")
+    return payload
+
+
+def _v101_source(payload: dict) -> dict:
+    source = payload["source"]
+    return {
+        "component": "EE2 v1.0.101 reviewed identities, Stats, and Augments",
+        "verified_at": source["verified_at"],
+        "ee2": {
+            "repository": source["ee2_repository"],
+            "from": source["ee2_from"],
+            "to": source["ee2_to"],
+            "release": source["release"],
+        },
+        "official_sha256": source["official_sha256"],
+        "selection": source["selection"],
+    }
+
+
+def _desecration_source(payload: dict) -> dict:
+    source = payload["source"]
+    return {
+        "component": "PoE2 1.0 reviewed Desecration Tier Stats",
+        "verified_at": source["verified_at"],
+        "endpoints": source["official"],
+        "selection": source["selection"],
+    }
 
 
 def resolve_ee2_revision(
@@ -609,6 +1033,231 @@ def apply_reviewed_identity_overrides() -> None:
         json.dumps(identity, ensure_ascii=False, separators=(",", ":")) + "\n",
         encoding="utf-8",
     )
+
+
+def _replace_reviewed_identity_entries(
+    entries: list[dict], reviewed_entries: list[dict], *, label: str,
+) -> None:
+    reviewed_by_key = {
+        (row["namespace"], row["ref_name"], row.get("base_ref", "")): row
+        for row in reviewed_entries
+    }
+    if len(reviewed_by_key) != len(reviewed_entries):
+        raise ValueError(f"{label} reviewed identity keys must be unique")
+    entries[:] = [
+        row for row in entries
+        if (
+            row.get("namespace", ""), row.get("ref_name", ""),
+            row.get("base_ref", ""),
+        ) not in reviewed_by_key
+    ] + list(reviewed_by_key.values())
+
+
+def _reviewed_identity_variant_key(row: dict) -> tuple:
+    return (
+        row.get("namespace", ""), row.get("ref_name", ""),
+        row.get("base_ref", ""), tuple(row.get("tags") or ()),
+        json.dumps(row.get("armour") or {}, sort_keys=True, separators=(",", ":")),
+        row.get("category", ""),
+    )
+
+
+def _replace_reviewed_identity_variants(
+    entries: list[dict], reviewed_entries: list[dict], *, label: str,
+) -> None:
+    reviewed_keys = {_reviewed_identity_variant_key(row) for row in reviewed_entries}
+    if len(reviewed_keys) != len(reviewed_entries):
+        raise ValueError(f"{label} reviewed identity variants must be unique")
+    entries[:] = [
+        row for row in entries
+        if _reviewed_identity_variant_key(row) not in reviewed_keys
+    ] + list(reviewed_entries)
+
+
+def _apply_reviewed_identity_alias_updates(
+    entries: list[dict], updates: list[dict], *, label: str,
+) -> None:
+    for update in updates:
+        namespace = update["namespace"]
+        ref_name = update["ref_name"]
+        base_ref = update.get("base_ref")
+        matches = [
+            row for row in entries
+            if row.get("namespace") == namespace
+            and row.get("ref_name") == ref_name
+            and (base_ref is None or row.get("base_ref", "") == base_ref)
+        ]
+        if not matches:
+            raise ValueError(
+                f"{label} identity alias target is missing: "
+                f"{namespace}/{ref_name}/{base_ref or '*'}"
+            )
+        for row in matches:
+            for language, current_name in update.get("names", {}).items():
+                aliases = row.setdefault("aliases", {}).setdefault(language, [])
+                previous_name = row.setdefault("names", {}).get(language)
+                for alias in (
+                    [previous_name] if previous_name else []
+                ) + list(update.get("preserve_as_aliases", {}).get(language, [])):
+                    if alias and alias != current_name and alias not in aliases:
+                        aliases.append(alias)
+                row["names"][language] = current_name
+
+
+def apply_reviewed_official_overrides() -> None:
+    """Apply reviewed live-Trade2 identity and Stat subsets without a full refresh."""
+    identity = json.loads((OUTPUT / "identity_index.json").read_text(encoding="utf-8"))
+    _apply_reviewed_identity_overrides(identity["entries"])
+    identity["source_revisions"] = [
+        row for row in identity.get("source_revisions", [])
+        if row.get("component") != OFFICIAL_TRAP_SOURCE["component"]
+    ] + [OFFICIAL_TRAP_SOURCE]
+
+    reviewed = _v0165_reviewed_overrides()
+    reviewed_source = _v0165_source(reviewed)
+    # Existing indexes intentionally keep multiple base fingerprints under the
+    # same namespace/refName (for example identical localized armour names with
+    # different defence values).  Do not flatten them through a dictionary.
+    # Replace only keys explicitly present in this reviewed selection.
+    _replace_reviewed_identity_entries(
+        identity["entries"], reviewed["identity_entries"], label="v0.16.5",
+    )
+    identity["source_revisions"] = [
+        row for row in identity.get("source_revisions", [])
+        if row.get("component") != reviewed_source["component"]
+    ] + [reviewed_source]
+
+    dagger_reviewed = _dagger_reviewed_overrides()
+    dagger_source = _dagger_source(dagger_reviewed)
+    _replace_reviewed_identity_entries(
+        identity["entries"], dagger_reviewed["identity_entries"], label="dagger",
+    )
+    identity["source_revisions"] = [
+        row for row in identity.get("source_revisions", [])
+        if row.get("component") != dagger_source["component"]
+    ] + [dagger_source]
+
+    gem_reviewed = _gem_reviewed_overrides()
+    gem_source = _gem_source(gem_reviewed)
+    _replace_reviewed_identity_entries(
+        identity["entries"], gem_reviewed["identity_entries"], label="gem",
+    )
+    identity["source_revisions"] = [
+        row for row in identity.get("source_revisions", [])
+        if row.get("component") != gem_source["component"]
+    ] + [gem_source]
+
+    unique_reviewed = _unique_reviewed_overrides()
+    unique_source = _unique_source(unique_reviewed)
+    _replace_reviewed_identity_entries(
+        identity["entries"], unique_reviewed["identity_entries"], label="unique",
+    )
+    _apply_reviewed_identity_alias_updates(
+        identity["entries"], unique_reviewed["identity_alias_updates"],
+        label="unique",
+    )
+    identity["source_revisions"] = [
+        row for row in identity.get("source_revisions", [])
+        if row.get("component") != unique_source["component"]
+    ] + [unique_source]
+
+    all_category_reviewed = _all_category_reviewed_overrides()
+    all_category_source = _all_category_source(all_category_reviewed)
+    _replace_reviewed_identity_entries(
+        identity["entries"],
+        all_category_reviewed["identity_entries"],
+        label="all-category",
+    )
+    _apply_reviewed_identity_alias_updates(
+        identity["entries"],
+        all_category_reviewed["identity_alias_updates"],
+        label="all-category",
+    )
+    identity["source_revisions"] = [
+        row for row in identity.get("source_revisions", [])
+        if row.get("component") != all_category_source["component"]
+    ] + [all_category_source]
+
+    stats = json.loads((OUTPUT / "stat_index.json").read_text(encoding="utf-8"))
+    by_id = {row["id"]: row for row in stats["entries"]}
+    for stat_id, override in REVIEWED_OFFICIAL_STAT_OVERRIDES.items():
+        by_id[stat_id] = {"id": stat_id, **override}
+    for row in reviewed["stat_entries"]:
+        by_id[row["id"]] = row
+    for row in dagger_reviewed["stat_entries"]:
+        by_id[row["id"]] = row
+    for row in unique_reviewed["stat_entries"]:
+        by_id[row["id"]] = row
+    v0165_stat_texts = _v0165_reviewed_stat_texts()
+    v0165_stat_text_source = _v0165_stat_text_source(v0165_stat_texts)
+    for row in v0165_stat_texts["stat_entries"]:
+        by_id[row["id"]] = row
+    desecration_reviewed = _desecration_reviewed_stats()
+    desecration_source = _desecration_source(desecration_reviewed)
+    for row in desecration_reviewed["stat_entries"]:
+        by_id[row["id"]] = row
+    stats["entries"] = list(by_id.values())
+    stats["source_revisions"] = [
+        row for row in stats.get("source_revisions", [])
+        if row.get("component") != OFFICIAL_TRAP_SOURCE["component"]
+    ] + [OFFICIAL_TRAP_SOURCE]
+    stats["source_revisions"] = [
+        row for row in stats.get("source_revisions", [])
+        if row.get("component") != reviewed_source["component"]
+    ] + [reviewed_source]
+    stats["source_revisions"] = [
+        row for row in stats.get("source_revisions", [])
+        if row.get("component") != dagger_source["component"]
+    ] + [dagger_source]
+    stats["source_revisions"] = [
+        row for row in stats.get("source_revisions", [])
+        if row.get("component") != unique_source["component"]
+    ] + [unique_source]
+    stats["source_revisions"] = [
+        row for row in stats.get("source_revisions", [])
+        if row.get("component") != v0165_stat_text_source["component"]
+    ] + [v0165_stat_text_source]
+    stats["source_revisions"] = [
+        row for row in stats.get("source_revisions", [])
+        if row.get("component") != desecration_source["component"]
+    ] + [desecration_source]
+
+    v101_reviewed = _v101_reviewed_overrides()
+    v101_source = _v101_source(v101_reviewed)
+    _replace_reviewed_identity_variants(
+        identity["entries"], v101_reviewed["identity_entries"],
+        label="v1.0.101",
+    )
+    identity["source_revisions"] = [
+        row for row in identity.get("source_revisions", [])
+        if row.get("component") != v101_source["component"]
+    ] + [v101_source]
+    for row in v101_reviewed["stat_entries"]:
+        by_id[row["id"]] = row
+    stats["entries"] = list(by_id.values())
+    stats["source_revisions"] = [
+        row for row in stats.get("source_revisions", [])
+        if row.get("component") != v101_source["component"]
+    ] + [v101_source]
+
+    augment = json.loads((OUTPUT / "augment_index.json").read_text(encoding="utf-8"))
+    by_augment = {row["ref_name"]: row for row in augment["entries"]}
+    for row in v101_reviewed["augment_entries"]:
+        by_augment[row["ref_name"]] = row
+    augment["entries"] = list(by_augment.values())
+    augment["source_revisions"] = [
+        row for row in augment.get("source_revisions", [])
+        if row.get("component") != v101_source["component"]
+    ] + [v101_source]
+
+    for name, payload in (
+        ("identity_index.json", identity), ("stat_index.json", stats),
+        ("augment_index.json", augment),
+    ):
+        (OUTPUT / name).write_text(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
 
 
 def build_stat_index() -> dict:
@@ -1012,6 +1661,7 @@ def main() -> None:
     parser.add_argument("--reviewed-ee2-updates", action="store_true")
     parser.add_argument("--v0162-soul-cores", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--reviewed-identity-overrides", action="store_true")
+    parser.add_argument("--reviewed-official-overrides", action="store_true")
     args = parser.parse_args()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     if (
@@ -1028,6 +1678,9 @@ def main() -> None:
             return
         if args.reviewed_identity_overrides:
             apply_reviewed_identity_overrides()
+            return
+        if args.reviewed_official_overrides:
+            apply_reviewed_official_overrides()
             return
         if args.augment_only or args.related_only:
             if args.ee2_root is None:

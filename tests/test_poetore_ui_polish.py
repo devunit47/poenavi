@@ -552,10 +552,11 @@ def test_main_title_bar_blank_space_drag_respects_window_lock(qapp, tmp_path, lo
 
 @pytest.mark.parametrize("transition", ["drag", "drag_without_signal", "screen_changed"])
 @pytest.mark.parametrize("start_small", [False, True])
+@pytest.mark.parametrize("pair_count, large_height", [(10, 1080), (MAX_RATE_PAIRS, 2160)])
 def test_main_rates_reflow_after_screen_move(
-    qapp, qtbot, tmp_path, monkeypatch, transition, start_small,
+    qapp, qtbot, tmp_path, monkeypatch, transition, start_small, pair_count, large_height,
 ):
-    large = _Screen(QRect(0, 0, 1920, 1080))
+    large = _Screen(QRect(0, 0, 1920, large_height))
     small = _Screen(QRect(1920, 0, 800, 480))
     origin, destination = (small, large) if start_small else (large, small)
     handle = _WindowHandle(origin)
@@ -567,11 +568,11 @@ def test_main_rates_reflow_after_screen_move(
     window.move(origin.geometry.topLeft() + QPoint(24, 24))
     window._sync_update_button_from_config()
     ids = list(window.rate_panel.catalog)
-    for index in range(MAX_RATE_PAIRS - 1):
-        window._rate_pair_store.add(window.poe_version, ids[index], ids[index + MAX_RATE_PAIRS])
+    for index in range(pair_count - 1):
+        window._rate_pair_store.add(window.poe_version, ids[index], ids[index + pair_count])
     window._rate_pairs_changed()
     settle(qapp, window)
-    assert len(window.rate_panel.row_widgets) == MAX_RATE_PAIRS
+    assert len(window.rate_panel.row_widgets) == pair_count
     original_height = window.height()
     scroll = window._rate_scroll
     assert (scroll.verticalScrollBar().maximum() > 0) == start_small
@@ -599,7 +600,7 @@ def test_main_rates_reflow_after_screen_move(
     refresh = window.rate_refresh_button
     assert window.rect().contains(QRect(refresh.mapTo(window, QPoint()), refresh.size()))
     last_delete = window.rate_panel.row_widgets[-1].findChild(
-        QPushButton, f"customRateDelete{MAX_RATE_PAIRS - 1}"
+        QPushButton, f"customRateDelete{pair_count - 1}"
     )
     scroll.ensureWidgetVisible(last_delete, 0, 0)
     viewport = scroll.viewport()

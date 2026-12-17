@@ -55,8 +55,10 @@ RATE_PAIR_DRAG_MIME = "application/x-poenavi-rate-pair-index"
 CANDIDATE_ROW_HEIGHT = 18
 CANDIDATE_ICON_SIZE = 14
 CATEGORY_ROW_HEIGHT = 20
+CATEGORY_VISIBLE_ROWS = 15
 DIALOG_DEFAULT_HEIGHT = 760
 DIALOG_MINIMUM_HEIGHT = 670
+REGISTERED_ROW_MIN_HEIGHT = 38
 
 
 class _IconSignals(QObject):
@@ -368,6 +370,10 @@ class ExchangeRateManagementDialog(QDialog):
         self.category_list.setObjectName("ratePairCategoryList")
         self.category_list.setAccessibleName("カテゴリ")
         self.category_list.setFixedWidth(145)
+        self.category_list.setMaximumHeight(
+            CATEGORY_ROW_HEIGHT * CATEGORY_VISIBLE_ROWS
+            + 2 * self.category_list.frameWidth()
+        )
         self.category_list.addItem("すべて")
         self.category_list.addItems(category_labels(self.poe_version))
         self.category_list.ensurePolished()
@@ -513,7 +519,7 @@ class ExchangeRateManagementDialog(QDialog):
         row_height = max(CANDIDATE_ROW_HEIGHT, self.candidate_list.fontMetrics().height() + 4)
         if not filtered_items and not self._available_item_ids:
             row = QListWidgetItem(
-                "このリーグの取引データはまだありません（自動確認中）"
+                "交換データを取得できていません（メイン画面下部の理由を確認）"
             )
             row.setFlags(Qt.NoItemFlags)
             row.setSizeHint(QSize(0, row_height))
@@ -671,6 +677,7 @@ class ExchangeRateManagementDialog(QDialog):
             )
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(3, 2, 3, 2)
+            row.setMinimumHeight(REGISTERED_ROW_MIN_HEIGHT)
             name = QLabel(
                 f"{self.catalog[pair.left_item_id].japanese_name} ⇔ "
                 f"{self.catalog[pair.right_item_id].japanese_name}"
@@ -707,7 +714,14 @@ class ExchangeRateManagementDialog(QDialog):
         margins = self.registered_layout.contentsMargins()
         content_height = margins.top() + margins.bottom()
         if registered_rows:
-            content_height += sum(row.sizeHint().height() for row in registered_rows)
+            content_height += sum(
+                max(
+                    row.minimumHeight(),
+                    row.minimumSizeHint().height(),
+                    row.sizeHint().height(),
+                )
+                for row in registered_rows
+            )
             content_height += self.registered_layout.spacing() * (len(registered_rows) - 1)
         self.registered_widget.setMinimumHeight(content_height)
         if hasattr(self, "add_button"):

@@ -2450,6 +2450,63 @@ def test_poetore_closes_when_window_loses_focus(qapp):
         outside.close()
 
 
+def test_controller_focus_compatibility_keeps_normal_search_open(qapp):
+    window = PoetoreWindow(app_config={"poetore": {
+        "keep_normal_search_open_on_focus_loss": True,
+    }})
+    outside = QPushButton()
+    try:
+        window.show()
+        window._close_when_focus_leaves_panel(window.input_edit, outside)
+        qapp.processEvents()
+
+        assert window.isVisible()
+        with patch.object(window, "_close_if_focus_is_still_outside") as close_outside:
+            QApplication.sendEvent(window, QEvent(QEvent.WindowDeactivate))
+            qapp.processEvents()
+            close_outside.assert_not_called()
+
+        QTest.keyClick(window, Qt.Key_Escape)
+        qapp.processEvents()
+        assert not window.isVisible()
+    finally:
+        window.close()
+        outside.close()
+
+
+def test_controller_focus_compatibility_does_not_change_auto_hide(qapp):
+    window = PoetoreWindow(app_config={"poetore": {
+        "keep_normal_search_open_on_focus_loss": True,
+    }})
+    outside = QPushButton()
+    try:
+        window._capture_auto_hide = True
+        window.show()
+        window._close_when_focus_leaves_panel(window.input_edit, outside)
+        qapp.processEvents()
+
+        assert not window.isVisible()
+    finally:
+        window.close()
+        outside.close()
+
+
+def test_controller_focus_compatibility_keeps_outside_click_close(qapp):
+    window = PoetoreWindow(app_config={"poetore": {
+        "keep_normal_search_open_on_focus_loss": True,
+    }})
+    try:
+        window.setGeometry(100, 100, 720, 1039)
+        window.show()
+        qapp.processEvents()
+
+        window._handle_global_mouse_press(50, 50)
+
+        assert not window.isVisible()
+    finally:
+        window.close()
+
+
 @pytest.mark.parametrize("combo_name", [
     "trade_league_combo",
     "trade_status_combo",
@@ -3622,7 +3679,7 @@ def test_poe2_title_bar_refresh_button_forces_a_fresh_league_request(qapp, monke
         pending[0]()
 
         assert requested == [True]
-        expected = "Forbidden Rites" if fails else "Fresh League"
+        expected = "Conquerors of Wraeclast" if fails else "Fresh League"
         assert window.trade_league_combo.itemText(0) == f"自動（現行SC: {expected}）"
         assert config["poetore"]["league_poe2"] == private_league
         assert window.trade_league_combo.currentText() == private_league
@@ -3638,13 +3695,13 @@ def test_poe2_window_starts_with_current_leagues_and_reported_mageblood_is_resol
     config = {"poe_version": "poe2", "poetore": {"league_poe2": "auto"}}
     window = PoetoreWindow(app_config=config)
     try:
-        assert window.trade_league_combo.itemText(0) == "自動（現行SC: Forbidden Rites）"
+        assert window.trade_league_combo.itemText(0) == "自動（現行SC: Conquerors of Wraeclast）"
         assert [
             window.trade_league_combo.itemData(index)
             for index in range(window.trade_league_combo.count())
         ] == [
-            "auto", "Forbidden Rites", "HC Forbidden Rites", "Runes of Aldur",
-            "HC Runes of Aldur", "Standard", "Hardcore",
+            "auto", "Conquerors of Wraeclast",
+            "HC Conquerors of Wraeclast", "Standard", "Hardcore",
         ]
 
         text = (Path(__file__).parent / "fixtures" / "poe2" / "mageblood_ja.txt").read_text(
@@ -8397,6 +8454,7 @@ def test_poe2_trade_currency_shortens_only_exalted_divine_label(qapp):
             "神のオーブのみ",
             "カオスオーブのみ",
             "高貴または神",
+            "カオスまたは神",
         ]
 
         chaos = window.trade_currency_combo.findData("chaos")
@@ -8412,6 +8470,14 @@ def test_poe2_trade_currency_shortens_only_exalted_divine_label(qapp):
             "高貴なオーブまたは神のオーブ建ての出品"
         )
 
+        chaos_divine = window.trade_currency_combo.findData("chaos_divine")
+        window.trade_currency_combo.setCurrentIndex(chaos_divine)
+        assert window.trade_currency_combo.toolTip() == (
+            "カオスオーブまたは神のオーブ建ての出品"
+        )
+
+        window.trade_currency_combo.setCurrentIndex(combined)
+        window._fit_compact_action_widths()
         combined_width = window.trade_currency_combo.width()
         window.trade_currency_combo.setCurrentIndex(
             window.trade_currency_combo.findData("exalted")
@@ -8698,7 +8764,15 @@ def test_poe2_sanctified_chip_is_three_state_without_warning_color(qapp):
         assert toggle.currentData() is True
         assert toggle.property("alert") is False
 
-        plain = replace(sanctified, flags=(), raw_text="plain item")
+        plain = parse_poe2_item_text(
+            (
+                Path(__file__).parent
+                / "fixtures"
+                / "poe2"
+                / "sanctified_affix_name_body_armour_ja.txt"
+            ).read_text(encoding="utf-8")
+        )
+        assert "sanctified" not in plain.flags
         window._configure_item_state_filters(plain)
         assert toggle.isHidden()
     finally:
@@ -9653,7 +9727,7 @@ def test_poe2_shared_search_controls_reach_trade_adapter(qapp):
         window.input_edit.setPlainText(text)
         window.parse_current_text()
         window.trade_currency_combo.setCurrentIndex(
-            window.trade_currency_combo.findData("exalted_divine")
+            window.trade_currency_combo.findData("chaos_divine")
         )
         window.listed_within_combo.setCurrentIndex(
             window.listed_within_combo.findData("3days")
@@ -9671,7 +9745,7 @@ def test_poe2_shared_search_controls_reach_trade_adapter(qapp):
 
         assert search.called
         kwargs = search.call_args.kwargs
-        assert kwargs["trade_currency"] == "exalted_divine"
+        assert kwargs["trade_currency"] == "chaos_divine"
         assert kwargs["listed_within"] == "3days"
         assert kwargs["gem_level_min"] == 20
         assert kwargs["quality_min"] == 20
@@ -10758,6 +10832,56 @@ def test_poe2_weapon_header_uses_individual_elemental_damage_properties(qapp):
         assert "property.total_dps" in rows
         assert "property.physical_dps" in rows
         assert "property.elemental_dps" in rows
+    finally:
+        window.close()
+
+
+def test_poe2_weapon_header_includes_chaos_dps_in_total(qapp):
+    window = PoetoreWindow(app_config={"poe_version": "poe2"})
+    try:
+        text = (
+            Path(__file__).parent
+            / "fixtures"
+            / "poe2"
+            / "rare_spear_physical_fire_ja.txt"
+        ).read_text(encoding="utf-8").replace(
+            "火ダメージ: 19-29 (fire)",
+            "火ダメージ: 19-29 (fire)\n混沌ダメージ: 7-11 (chaos)",
+        )
+        window.input_edit.setPlainText(text)
+        window.parse_current_text()
+
+        assert window.weapon_dps_label.text() == (
+            "合計DPS：131.5（pDPS 78.7 / eDPS 38.4 / 混沌DPS 14.4）"
+        )
+        assert window.weapon_dps_label.toolTip() == "pDPSは品質20%換算"
+        rows = {
+            window.mod_filter_tree.topLevelItem(index).data(0, Qt.UserRole)
+            for index in range(window.mod_filter_tree.topLevelItemCount())
+        }
+        assert "property.total_dps" in rows
+    finally:
+        window.close()
+
+
+def test_poe2_weapon_header_labels_chaos_only_damage_unambiguously(qapp):
+    from src.poetore.models import ParsedItem
+
+    window = PoetoreWindow(app_config={"poe_version": "poe2"})
+    try:
+        item = ParsedItem(
+            item_class="Daggers", rarity="rare", name="Test Dagger",
+            base_type="Ritual Dagger", category="dagger",
+            properties={
+                "混沌ダメージ": "7-11 (chaos)",
+                "秒間アタック回数": "1.60",
+            },
+        )
+
+        window._update_weapon_dps_summary(item)
+
+        assert window.weapon_dps_label.text() == "混沌DPS：14.4"
+        assert not window.weapon_dps_label.isHidden()
     finally:
         window.close()
 

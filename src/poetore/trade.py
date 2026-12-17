@@ -1067,6 +1067,19 @@ class PriceResult:
     fetched_count: int = 0
     # WebView2の同一セッションで取得したread-only検索結果かどうか。
     authenticated: bool = False
+    # ローカルで統合した通貨。単一検索と公式複合条件では空のまま。
+    combined_currencies: tuple[str, ...] = ()
+    # 複数通貨を安い順に並べる時の、神のオーブ1個あたりのカオス換算値。
+    comparison_rate: float | None = None
+    # ローカルOR検索を構成する各公式検索。11～20件目の正確な再統合に使う。
+    component_results: tuple["PriceResult", ...] = ()
+
+    @property
+    def has_additional_results(self) -> bool:
+        return bool(
+            self.next_result_ids
+            or any(result.has_additional_results for result in self.component_results)
+        )
 
     def median_by_currency(self) -> dict[str, float]:
         grouped: dict[str, list[float]] = {}
@@ -1127,6 +1140,11 @@ def apply_search_range(
         "property.augment_sockets",
         "property.gem_sockets",
     }
+
+    def is_skill_level_stat(row: TradeStatFilter) -> bool:
+        """Return whether the stat is a discrete, whole-level modifier."""
+        return "to level of" in str(row.ref or "").casefold()
+
     for row in filters:
         if poe2_rules and row.read_value is not None and row.better == 0:
             adjusted.append(replace(
@@ -1192,6 +1210,7 @@ def apply_search_range(
             )
             if (
                 row.ref == "Has # Charm Slot"
+                or is_skill_level_stat(row)
                 or (
                     item is not None
                     and item.category == "tablet"
@@ -1219,13 +1238,15 @@ def apply_search_range(
         if minimum is not None:
             minimum = (
                 api_value if row_percent == 0
-                else math.floor(api_value - delta) if not row.decimal
+                else math.floor(api_value - delta)
+                if not row.decimal
                 else api_value - delta
             )
         if maximum is not None:
             maximum = (
                 api_value if row_percent == 0
-                else math.ceil(api_value + delta) if not row.decimal
+                else math.ceil(api_value + delta)
+                if not row.decimal
                 else api_value + delta
             )
         adjusted.append(replace(row, min_value=minimum, max_value=maximum))

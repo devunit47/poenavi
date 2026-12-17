@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -7,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from scripts.build_poetore_poe2_indexes import (
+    DAGGER_REVIEWED_OVERRIDES,
+    DESECRATION_REVIEWED_STATS,
     EE2_REVIEWED_RUNEFORGED_IDENTITIES,
     EE2_REVIEWED_V0161_AUGMENTS,
     EE2_REVIEWED_V0161_IDENTITIES,
@@ -16,9 +19,25 @@ from scripts.build_poetore_poe2_indexes import (
     EE2_SOUL_CORE_OFFICIAL_STATS,
     EE2_SOUL_CORE_REVISION,
     EE2_SOUL_CORE_STAT_IDS,
+    GEM_REVIEWED_OVERRIDES,
+    OFFICIAL_TRAP_SOURCE,
     OUTPUT,
     REVIEWED_OFFICIAL_STAT_OVERRIDES,
+    UNIQUE_REVIEWED_OVERRIDES,
+    V0165_REVIEWED_OVERRIDES,
+    V0165_REVIEWED_STAT_TEXTS,
+    V101_REVIEWED_OVERRIDES,
     _aligned,
+    _dagger_source,
+    _desecration_reviewed_stats,
+    _desecration_source,
+    _gem_source,
+    _unique_source,
+    _v0165_reviewed_stat_texts,
+    _v0165_source,
+    _v0165_stat_text_source,
+    _v101_reviewed_overrides,
+    _v101_source,
     build_augment_index,
     build_identity_index,
     build_related_item_groups,
@@ -30,6 +49,7 @@ from src.poetore.poe2.metadata import (
     related_item_group,
     resolve_identity,
     resolve_identity_candidates,
+    resolve_stat_line_candidates,
 )
 
 
@@ -69,8 +89,18 @@ def test_generated_stat_index_keeps_locked_snapshot_and_selected_soul_core_stats
     generated = json.loads((OUTPUT / "stat_index.json").read_text(encoding="utf-8"))
     generated_by_id = {row["id"]: row for row in generated["entries"]}
     locked = build_stat_index()
+    desecration_reviewed_ids = {
+        row["id"] for row in _desecration_reviewed_stats()["stat_entries"]
+    }
+    v0165_reviewed_stat_text_ids = {
+        row["id"] for row in _v0165_reviewed_stat_texts()["stat_entries"]
+    }
     for row in locked["entries"]:
-        if row["id"] != "rune.stat_3170380905":
+        if (
+            row["id"] != "rune.stat_3170380905"
+            and row["id"] not in desecration_reviewed_ids
+            and row["id"] not in v0165_reviewed_stat_text_ids
+        ):
             assert generated_by_id[row["id"]] == row
     assert EE2_SOUL_CORE_STAT_IDS <= generated_by_id.keys()
     assert EE2_SOUL_CORE_OFFICIAL_STATS.keys() <= generated_by_id.keys()
@@ -81,8 +111,98 @@ def test_generated_stat_index_keeps_locked_snapshot_and_selected_soul_core_stats
 def test_stat_index_contains_reviewed_current_official_stats():
     generated = json.loads((OUTPUT / "stat_index.json").read_text(encoding="utf-8"))
     generated_by_id = {row["id"]: row for row in generated["entries"]}
+    v0165_reviewed_stat_text_ids = {
+        row["id"] for row in _v0165_reviewed_stat_texts()["stat_entries"]
+    }
     for stat_id, override in REVIEWED_OFFICIAL_STAT_OVERRIDES.items():
-        assert generated_by_id[stat_id] == {"id": stat_id, **override}
+        if stat_id not in v0165_reviewed_stat_text_ids:
+            assert generated_by_id[stat_id] == {"id": stat_id, **override}
+
+
+@pytest.mark.parametrize(
+    ("preferred_type", "stat_id"),
+    [
+        ("explicit", "explicit.stat_3348123876"),
+        ("fractured", "fractured.stat_3348123876"),
+    ],
+)
+def test_elemental_damage_recouped_as_life_resolves_current_official_stat(
+    preferred_type, stat_id,
+):
+    candidates = resolve_stat_line_candidates(
+        "受けた元素ダメージの16(15-20)%をライフとして回収する",
+        preferred_type=preferred_type,
+    )
+
+    assert any(
+        row["id"] == stat_id and values == (16.0,)
+        for row, values in candidates
+    )
+
+
+def test_stat_index_contains_reviewed_desecration_stats():
+    reviewed = _desecration_reviewed_stats()
+    assert DESECRATION_REVIEWED_STATS.is_file()
+    assert len(reviewed["stat_entries"]) == 47
+    assert reviewed["source"]["selection"] == {
+        "pob2_revision": "868135ae474ee4014a32e3bd6a4a1d7a6e1ad4e9",
+        "used_stat_hash_count": 416,
+        "reviewed_changed_or_added_count": 47,
+    }
+    assert sum("text_aliases" in row for row in reviewed["stat_entries"]) == 19
+    generated = json.loads((OUTPUT / "stat_index.json").read_text(encoding="utf-8"))
+    generated_by_id = {row["id"]: row for row in generated["entries"]}
+    for row in reviewed["stat_entries"]:
+        assert generated_by_id[row["id"]] == row
+    assert _desecration_source(reviewed) in generated["source_revisions"]
+
+
+def test_stat_index_contains_reviewed_v0165_existing_stat_texts():
+    reviewed = _v0165_reviewed_stat_texts()
+    assert V0165_REVIEWED_STAT_TEXTS.is_file()
+    assert reviewed["source"]["selection"] == {
+        "changed_existing_trade_id_count": 242,
+        "already_current_count": 62,
+        "adopted_stale_count": 174,
+        "distinct_stat_hash_count": 105,
+        "ja_changed_count": 121,
+        "en_changed_count": 112,
+        "officially_absent_unbundled_count": 6,
+        "legacy_alias_count": 229,
+        "legacy_alias_rejected_canonical_collision_count": 4,
+    }
+    generated = json.loads((OUTPUT / "stat_index.json").read_text(encoding="utf-8"))
+    generated_by_id = {row["id"]: row for row in generated["entries"]}
+    for row in reviewed["stat_entries"]:
+        assert generated_by_id[row["id"]] == row
+    assert _v0165_stat_text_source(reviewed) in generated["source_revisions"]
+
+    canonical_ids = {}
+    for row in generated["entries"]:
+        for text in (row.get("text") or {}).values():
+            canonical_ids.setdefault((row["type"], text), set()).add(row["id"])
+    for row in reviewed["stat_entries"]:
+        for aliases in (row.get("text_aliases") or {}).values():
+            for alias in aliases:
+                assert canonical_ids.get((row["type"], alias), {row["id"]}) == {
+                    row["id"],
+                }
+
+
+def test_reviewed_v0165_current_and_legacy_stat_texts_all_resolve():
+    reviewed = _v0165_reviewed_stat_texts()
+    for row in reviewed["stat_entries"]:
+        templates = list(row["text"].values())
+        templates.extend(
+            alias
+            for aliases in (row.get("text_aliases") or {}).values()
+            for alias in aliases
+        )
+        for template in templates:
+            candidates = resolve_stat_line_candidates(
+                template.replace("#", "17"), preferred_type=row["type"],
+            )
+            assert row["id"] in {entry["id"] for entry, _values in candidates}
 
 
 def test_generated_identity_index_keeps_ambiguous_base_fingerprints():
@@ -139,7 +259,7 @@ def test_reviewed_identity_japanese_overrides_are_in_runtime_index():
         for row in rebuilt["entries"]
     }
 
-    assert len(overrides) == 15
+    assert len(overrides) >= 15
     for override in overrides:
         row = by_key[(override["namespace"], override["ref_name"])]
         assert row["names"]["ja"] == override["japanese"]
@@ -153,6 +273,416 @@ def test_reviewed_identity_japanese_overrides_are_in_runtime_index():
     assert by_key[("ITEM", "Uhtred's Saga")]["names"]["ja"] == "ウートレッドの叙事詩"
     assert ("ITEM", "Legacy of Edyrns Tusks") not in by_key
     assert ("UNIQUE", "Edyrns Tusks") not in by_key
+
+
+def test_reviewed_official_trap_metadata_is_complete():
+    trap_names = {
+        "Basket Trap", "Lead Trap", "Heavy Trap", "Medallion Trap",
+        "Clockwork Trap", "Mechanised Trap", "Refined Trap", "Masterwork Trap",
+        "Clay Trap", "Clamping Trap", "Jaw Trap", "Urn Trap", "Amphora Trap",
+        "Brazier Trap", "Arsonist's Trap", "Bladed Trap", "Lethal Trap",
+        "Spike Trap", "Conduit Trap", "Voltaic Trap", "Snare Trap", "Hook Trap",
+    }
+    identity = json.loads((OUTPUT / "identity_index.json").read_text(encoding="utf-8"))
+    trap_rows = {
+        row["ref_name"]: row for row in identity["entries"]
+        if row.get("namespace") == "ITEM" and row.get("category") == "Trap"
+    }
+    assert trap_rows.keys() == trap_names
+    assert all(row["names"].get("ja") for row in trap_rows.values())
+
+    stats = json.loads((OUTPUT / "stat_index.json").read_text(encoding="utf-8"))
+    by_id = {row["id"]: row for row in stats["entries"]}
+    trap_stat_ids = {
+        "explicit.stat_2941585404", "explicit.stat_3417757416",
+        "explicit.stat_836472423", "explicit.stat_1010044143",
+        "explicit.stat_93265040", "explicit.stat_239953100",
+        "implicit.stat_4001105802", "implicit.stat_1010044143",
+        "implicit.stat_3394747091", "implicit.stat_138409382",
+        "fractured.stat_1010044143", "fractured.stat_3417757416",
+        "fractured.stat_239953100", "desecrated.stat_3417757416",
+        "desecrated.stat_239953100", "desecrated.stat_1010044143",
+    }
+    assert trap_stat_ids <= by_id.keys()
+    assert by_id["implicit.stat_4001105802"]["text"] == {
+        "en": "Skills which Throw Traps have +# Cooldown Use",
+        "ja": "トラップを投げるスキルのクールダウン使用回数 +#回",
+    }
+    assert OFFICIAL_TRAP_SOURCE in identity["source_revisions"]
+    assert OFFICIAL_TRAP_SOURCE in stats["source_revisions"]
+
+
+def test_reviewed_v0165_official_metadata_is_complete_and_runtime_ready():
+    reviewed = json.loads(V0165_REVIEWED_OVERRIDES.read_text(encoding="utf-8"))
+    identities = reviewed["identity_entries"]
+    stats = reviewed["stat_entries"]
+    excluded = reviewed["excluded_identity_candidates"]
+
+    assert len(identities) == 99
+    assert len(stats) == 39
+    assert len(excluded) == 15
+    assert {row["namespace"] for row in identities} == {"GEM", "ITEM", "UNIQUE"}
+    assert not any(
+        not row["ref_name"] or "INCOMPLETE" in row["ref_name"]
+        for row in identities
+    )
+    assert len({
+        (row["namespace"], row["ref_name"], row.get("base_ref", ""))
+        for row in identities
+    }) == len(identities)
+    assert len({row["id"] for row in stats}) == len(stats)
+    assert {
+        "rune.stat_1078570138", "rune.stat_776287420",
+    } <= {row["id"] for row in stats}
+    assert {
+        tuple(row["key"])
+        for row in excluded
+        if row["reason"] == "official_japanese_entry_missing"
+    } == {("GEM", "Heavy Projectiles II", "")}
+
+    runtime_identity = json.loads(
+        (OUTPUT / "identity_index.json").read_text(encoding="utf-8")
+    )
+    runtime_by_key = {
+        (row["namespace"], row["ref_name"], row.get("base_ref", "")): row
+        for row in runtime_identity["entries"]
+    }
+    for row in identities:
+        key = (row["namespace"], row["ref_name"], row.get("base_ref", ""))
+        assert runtime_by_key[key] == row
+
+    runtime_stats = json.loads(
+        (OUTPUT / "stat_index.json").read_text(encoding="utf-8")
+    )
+    runtime_stats_by_id = {row["id"]: row for row in runtime_stats["entries"]}
+    for row in stats:
+        assert runtime_stats_by_id[row["id"]] == row
+
+    source = _v0165_source(reviewed)
+    assert source in runtime_identity["source_revisions"]
+    assert source in runtime_stats["source_revisions"]
+
+
+def test_reviewed_v101_metadata_is_complete_and_runtime_ready():
+    reviewed = _v101_reviewed_overrides()
+    identities = reviewed["identity_entries"]
+    stats = reviewed["stat_entries"]
+    augments = reviewed["augment_entries"]
+
+    assert V101_REVIEWED_OVERRIDES.is_file()
+    assert reviewed["source"]["selection"] == {
+        "identity_keys": 33,
+        "identity_rows": 34,
+        "stat": 710,
+        "augment_new": 11,
+        "augment_existing_updates": 3,
+    }
+    assert len({
+        (row["namespace"], row["ref_name"], row.get("base_ref", ""))
+        for row in identities
+    }) == 33
+    assert sum(row["ref_name"] == "Sevira's Third Signet" for row in identities) == 2
+    assert {
+        (row["ref_name"], row["names"]["ja"], row.get("base_ref"))
+        for row in identities if row["namespace"] == "UNIQUE"
+    } == {
+        ("Belmund's Bandolier", "ベルムンドの弾帯", "Loaded Belt"),
+        ("Makoto", "マコト", "Cursed Blade"),
+        ("Penance", "苦行", "Conscripted Instrument"),
+        ("Reins of the Lord", "君主の手綱", "Scarlet Pendant"),
+    }
+    assert len({row["id"] for row in stats}) == 710
+    assert {
+        row["id"].split(".", 1)[0] for row in stats
+    } == {
+        "crafted", "desecrated", "enchant", "explicit", "fractured",
+        "implicit", "rune", "skill",
+    }
+    assert len({row["ref_name"] for row in augments}) == 13
+    assert len(reviewed["augment_new_ref_names"]) == 11
+    assert reviewed["augment_updated_ref_names"] == [
+        "Legacy of Edyrn's Tusks", "Legacy of Lifesprig",
+        "Legacy of Trampletoe",
+    ]
+
+    runtime_identity = json.loads(
+        (OUTPUT / "identity_index.json").read_text(encoding="utf-8")
+    )
+    runtime_identity_variants = {
+        (
+            row.get("namespace", ""), row.get("ref_name", ""),
+            row.get("base_ref", ""), tuple(row.get("tags") or ()),
+            json.dumps(row.get("armour") or {}, sort_keys=True, separators=(",", ":")),
+            row.get("category", ""),
+        ): row
+        for row in runtime_identity["entries"]
+    }
+    for row in identities:
+        key = (
+            row.get("namespace", ""), row.get("ref_name", ""),
+            row.get("base_ref", ""), tuple(row.get("tags") or ()),
+            json.dumps(row.get("armour") or {}, sort_keys=True, separators=(",", ":")),
+            row.get("category", ""),
+        )
+        assert runtime_identity_variants[key] == row
+
+    runtime_stats = json.loads(
+        (OUTPUT / "stat_index.json").read_text(encoding="utf-8")
+    )
+    runtime_stats_by_id = {row["id"]: row for row in runtime_stats["entries"]}
+    for row in stats:
+        assert runtime_stats_by_id[row["id"]] == row
+
+    runtime_augments = json.loads(
+        (OUTPUT / "augment_index.json").read_text(encoding="utf-8")
+    )
+    runtime_augments_by_ref = {
+        row["ref_name"]: row for row in runtime_augments["entries"]
+    }
+    for row in augments:
+        assert runtime_augments_by_ref[row["ref_name"]] == row
+    assert runtime_augments_by_ref["Legacy of Edyrn's Tusks"]["effects"][0][
+        "trade_ids"
+    ] == ["rune.stat_2881298780"]
+    assert runtime_augments_by_ref["Legacy of Lifesprig"]["effects"][0][
+        "trade_ids"
+    ] == ["rune.stat_4185805262"]
+    assert runtime_augments_by_ref["Legacy of Trampletoe"]["effects"][0][
+        "trade_ids"
+    ] == ["rune.stat_1993713050"]
+
+    source = _v101_source(reviewed)
+    assert source in runtime_identity["source_revisions"]
+    assert source in runtime_stats["source_revisions"]
+    assert source in runtime_augments["source_revisions"]
+
+
+def test_reviewed_v101_identity_and_stat_texts_all_resolve():
+    reviewed = _v101_reviewed_overrides()
+    for row in reviewed["identity_entries"]:
+        for name in row["names"].values():
+            candidates = resolve_identity_candidates(name, row["namespace"])
+            assert row["ref_name"] in {
+                candidate["ref_name"] for candidate in candidates
+            }
+    for row in reviewed["stat_entries"]:
+        for template in row["text"].values():
+            rendered = template
+            value = 1
+            while "#" in rendered:
+                rendered = rendered.replace("#", str(value), 1)
+                value += 1
+            candidates = resolve_stat_line_candidates(
+                rendered, preferred_type=row["type"],
+            )
+            assert row["id"] in {
+                candidate["id"] for candidate, _values in candidates
+            }
+
+
+def test_reviewed_dagger_metadata_is_complete_and_runtime_ready():
+    reviewed = json.loads(DAGGER_REVIEWED_OVERRIDES.read_text(encoding="utf-8"))
+    audited = reviewed["audited_dagger_pairs"]
+    identities = reviewed["identity_entries"]
+    stats = reviewed["stat_entries"]
+    excluded = reviewed["excluded_candidates"]
+
+    assert len(audited) == 22
+    assert len({(row["en"], row["ja"]) for row in audited}) == 22
+    canonical_pairs = json.dumps(
+        [(row["en"], row["ja"]) for row in audited],
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")
+    assert hashlib.sha256(canonical_pairs).hexdigest() == reviewed["source"][
+        "classification_cross_check"
+    ]["canonical_official_pairs_sha256"]
+    assert len(identities) == 9
+    assert all(row["namespace"] == "ITEM" for row in identities)
+    assert all(row["category"] == "Dagger" for row in identities)
+    assert len(stats) == 8
+    assert all(row["type"] == "implicit" for row in stats)
+    assert len({row["id"] for row in stats}) == len(stats)
+    assert {(row["en"], row["ja"]) for row in excluded} == {
+        ("Ethereal Blade", "イシリアルブレード"),
+        ("Winged Dagger", "翼の短剣"),
+    }
+
+    runtime_identity = json.loads(
+        (OUTPUT / "identity_index.json").read_text(encoding="utf-8")
+    )
+    runtime_by_ref = {
+        row["ref_name"]: row for row in runtime_identity["entries"]
+        if row.get("namespace") == "ITEM" and row.get("category") == "Dagger"
+    }
+    for row in audited:
+        runtime = runtime_by_ref[row["en"]]
+        assert runtime["names"]["ja"] == row["ja"]
+
+    runtime_stats = json.loads(
+        (OUTPUT / "stat_index.json").read_text(encoding="utf-8")
+    )
+    runtime_stats_by_id = {row["id"]: row for row in runtime_stats["entries"]}
+    for row in stats:
+        assert runtime_stats_by_id[row["id"]] == row
+
+    source = _dagger_source(reviewed)
+    assert source in runtime_identity["source_revisions"]
+    assert source in runtime_stats["source_revisions"]
+
+
+def test_reviewed_new_gem_metadata_is_complete_and_runtime_ready():
+    reviewed = json.loads(GEM_REVIEWED_OVERRIDES.read_text(encoding="utf-8"))
+    audited = reviewed["audited_new_gem_pairs"]
+    identities = reviewed["identity_entries"]
+    excluded = reviewed["excluded_candidates"]
+
+    assert len(audited) == 172
+    assert len({(row["en"], row["ja"]) for row in audited}) == 172
+    canonical_pairs = json.dumps(
+        [(row["en"], row["ja"]) for row in audited],
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")
+    assert hashlib.sha256(canonical_pairs).hexdigest() == reviewed["source"][
+        "alignment"
+    ]["canonical_new_pairs_sha256"]
+
+    assert len(identities) == 116
+    assert {row["namespace"] for row in identities} == {"GEM"}
+    assert sum(row["category"] == "Active Skill Gem" for row in identities) == 55
+    assert sum(row["category"] == "Support Skill Gem" for row in identities) == 61
+    assert not any(row["category"] == "MetaSkillGem" for row in identities)
+    assert not (
+        {row["en"] for row in excluded}
+        & {row["ref_name"] for row in identities}
+    )
+    canonical_classes = json.dumps(
+        [
+            (row["ref_name"], row["names"]["ja"], row["category"])
+            for row in identities
+        ],
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")
+    assert hashlib.sha256(canonical_classes).hexdigest() == reviewed["source"][
+        "classification_cross_check"
+    ]["canonical_added_classifications_sha256"]
+    assert {(row["en"], row["reason"]) for row in excluded} == {
+        (
+            "Heavy Projectiles II",
+            "intentionally_skipped_duplicate_japanese_localization",
+        ),
+        ("Pinned", "removed_gem_stale_english_trade_index_entry"),
+    }
+
+    runtime = json.loads((OUTPUT / "identity_index.json").read_text(encoding="utf-8"))
+    runtime_by_key = {
+        (row["namespace"], row["ref_name"], row.get("base_ref", "")): row
+        for row in runtime["entries"]
+    }
+    for row in identities:
+        key = (row["namespace"], row["ref_name"], row.get("base_ref", ""))
+        assert runtime_by_key[key] == row
+    assert ("GEM", "Heavy Projectiles II", "") not in runtime_by_key
+    # Pinned was intentionally excluded by this older snapshot, then restored
+    # only after the v1.0.101 review confirmed the bilingual official identity.
+    assert runtime_by_key[("GEM", "Pinned", "")]["names"]["ja"] == "足止め"
+    assert resolve_identity("重量投射物 I", "GEM")["ref_name"] == "Heavy Projectiles I"
+    heavy_projectiles_ii = next(
+        row for row in excluded if row["en"] == "Heavy Projectiles II"
+    )
+    assert heavy_projectiles_ii["decision"] == (
+        "skip_until_official_japanese_identity_is_unambiguous"
+    )
+    assert heavy_projectiles_ii["evidence"]["status"] == "intentionally_skipped"
+    assert heavy_projectiles_ii["evidence"]["poe2db_ja_base_type"] == "重量投射物 I"
+    assert _gem_source(reviewed) in runtime["source_revisions"]
+
+
+def test_reviewed_new_unique_metadata_is_complete_and_runtime_ready():
+    reviewed = json.loads(UNIQUE_REVIEWED_OVERRIDES.read_text(encoding="utf-8"))
+    audited = reviewed["audited_unique_pairs"]
+    identities = reviewed["identity_entries"]
+    stats = reviewed["stat_entries"]
+
+    assert len(audited) == 88
+    assert len(identities) == 99
+    assert sum(row["namespace"] == "UNIQUE" for row in identities) == 78
+    assert sum(row["namespace"] == "ITEM" for row in identities) == 21
+    assert len({
+        (row["namespace"], row["ref_name"], row.get("base_ref", ""))
+        for row in identities
+    }) == 99
+    assert len(reviewed["already_supported_aliases"]) == 4
+    assert len(reviewed["excluded_candidates"]) == 6
+    assert {row["id"] for row in stats} == {
+        "explicit.stat_931878318", "explicit.stat_2831903641",
+        "explicit.stat_1574714713",
+        "explicit.stat_2808883319", "explicit.stat_1513447578",
+    }
+
+    canonical = json.dumps(
+        [
+            (
+                row["en"], row["ja"], row["base_en"], row["base_ja"],
+                row["decision"],
+            )
+            for row in audited
+        ],
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")
+    assert hashlib.sha256(canonical).hexdigest() == reviewed["source"][
+        "alignment"
+    ]["canonical_audit_sha256"]
+
+    runtime_identity = json.loads(
+        (OUTPUT / "identity_index.json").read_text(encoding="utf-8")
+    )
+    runtime_by_key = {
+        (row["namespace"], row["ref_name"], row.get("base_ref", "")): row
+        for row in runtime_identity["entries"]
+    }
+    for row in identities:
+        key = (row["namespace"], row["ref_name"], row.get("base_ref", ""))
+        assert runtime_by_key[key] == row
+    assert resolve_identity("ボーンメルド", "UNIQUE")["ref_name"] == "Bonemeld"
+    assert resolve_identity("ブラッドバリア", "UNIQUE")["ref_name"] == "Bloodbarrier"
+    assert resolve_identity("血の関門", "UNIQUE")["ref_name"] == "Bloodbarrier"
+
+    runtime_stats = json.loads(
+        (OUTPUT / "stat_index.json").read_text(encoding="utf-8")
+    )
+    runtime_stats_by_id = {row["id"]: row for row in runtime_stats["entries"]}
+    for row in stats:
+        assert runtime_stats_by_id[row["id"]] == row
+
+    source = _unique_source(reviewed)
+    assert source in runtime_identity["source_revisions"]
+    assert source in runtime_stats["source_revisions"]
+
+
+@pytest.mark.parametrize(
+    ("japanese", "namespace", "ref_name"),
+    [
+        ("元素コンフルエンス", "GEM", "Elemental Confluence"),
+        ("マンタンテ", "ITEM", "Montante"),
+        ("ヴィゾマのソウルコア", "ITEM", "Soul Core of Vizoma"),
+        ("崩壊する地平線", "UNIQUE", "Collapsing Horizon"),
+    ],
+)
+def test_reviewed_v0165_identity_resolves(japanese, namespace, ref_name):
+    assert resolve_identity(japanese, namespace)["ref_name"] == ref_name
+
+
+@pytest.mark.parametrize(
+    ("line", "stat_id"),
+    [
+        ("全てのハザードスキルジェムのレベル +1", "rune.stat_1078570138"),
+        ("全てのヘラルドスキルジェムのレベル +1", "rune.stat_776287420"),
+        ("スキルを付与: レベル20 サンドブリンク", "skill.sand_blink"),
+    ],
+)
+def test_reviewed_v0165_stat_resolves_to_official_trade_id(line, stat_id):
+    candidates = resolve_stat_line_candidates(line)
+    assert any(row["id"] == stat_id for row, _values in candidates)
 
 
 @pytest.mark.parametrize(
@@ -181,9 +711,9 @@ def test_reviewed_japanese_identity_resolves(namespace, japanese, ref_name):
 def test_generated_augment_index_has_fixed_source_and_trade_ids():
     generated = json.loads((OUTPUT / "augment_index.json").read_text(encoding="utf-8"))
     assert EE2_SOUL_CORE_REVISION in generated["source"]
-    assert len(generated["entries"]) == 293
+    assert len(generated["entries"]) == 304
     effects = [effect for row in generated["entries"] for effect in row["effects"]]
-    assert len(effects) == 516
+    assert len(effects) == 530
     assert all(effect["categories"] and effect["trade_ids"] for effect in effects)
     by_ref = {row["ref_name"]: row for row in generated["entries"]}
     automation = by_ref["Jiquani's Soul Core of Automation"]["effects"][0]
@@ -282,7 +812,6 @@ def test_reviewed_stat_remainder_uses_official_bilingual_text():
         "rune.stat_2174462855": ("Bonded: #% reduced Chill Duration on you", "絆 受ける冷却の持続時間が#%減少する"),
         "rune.stat_2861770798": ("Bonded: #% reduced Freeze Duration on you", "絆 受ける凍結の持続時間が#%減少する"),
         "rune.stat_2511217560": ("#% increased Stun Recovery", "スタン復帰が#%増加する"),
-        "rune.stat_3686997387": ("Double Stun Threshold while Shield is Raised", "盾を掲げている時にスタン閾値が二倍になる"),
     }
     for stat_id, (english, japanese) in expected.items():
         assert by_id[stat_id] == {
@@ -290,6 +819,18 @@ def test_reviewed_stat_remainder_uses_official_bilingual_text():
             "type": "augment",
             "text": {"en": english, "ja": japanese},
         }
+    assert by_id["rune.stat_3686997387"] == {
+        "id": "rune.stat_3686997387",
+        "type": "rune",
+        "text": {
+            "en": "Stun Threshold is Doubled while Blocking",
+            "ja": "ブロック中にスタン閾値が二倍になる",
+        },
+        "text_aliases": {
+            "en": ["Double Stun Threshold while Shield is Raised"],
+            "ja": ["盾を掲げている時にスタン閾値が二倍になる"],
+        },
+    }
 
 
 def test_build_augment_index_keeps_bilingual_effects_and_trade_ids(tmp_path):

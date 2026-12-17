@@ -37,6 +37,7 @@ from src.ui.appearance import resolve_app_theme, theme_color, theme_font_size
 from src.poetore.exchange_icon_cache import ExchangeIconCache
 from src.poetore.exchange_rate_cache import ExchangeRateValueCache
 from src.poetore.exchange_rate_settings import (
+    MAX_RATE_PAIRS,
     ExchangeRatePairStore,
     ensure_rate_pair_config,
 )
@@ -634,6 +635,10 @@ class PoetoreModeWindow(QMainWindow):
         )
         from src.ui.custom_exchange_rate_panel import CustomExchangeRatePanel
 
+        poetore_config = self.config.get("poetore")
+        if not isinstance(poetore_config, dict):
+            poetore_config = {}
+
         self.rate_panel = CustomExchangeRatePanel(
             body,
             poe_version=self.poe_version,
@@ -644,6 +649,10 @@ class PoetoreModeWindow(QMainWindow):
             icon_cache=self._rate_icon_cache,
             on_manage=self.open_exchange_rate_management,
             on_rows_changed=self._queue_rate_panel_height,
+            display_mode=poetore_config.get(
+                "exchange_rate_display_rows", "auto"
+            ),
+            on_display_mode_changed=self._save_rate_display_mode,
             refresh_callback=self.refresh_currency_rate,
             actions_layout=header,
         )
@@ -970,8 +979,8 @@ class PoetoreModeWindow(QMainWindow):
         if configured != "auto":
             return configured
         if self.poe_version == POE2:
-            from src.poetore.poe2.trade import FALLBACK_LEAGUES, default_pc_league
-            return default_pc_league(FALLBACK_LEAGUES)
+            from src.poetore.poe2.trade import available_pc_leagues, default_pc_league
+            return default_pc_league(available_pc_leagues())
         from src.poetore.trade import available_pc_leagues, default_pc_league
         return default_pc_league(available_pc_leagues())
 
@@ -1069,6 +1078,16 @@ class PoetoreModeWindow(QMainWindow):
         chrome_height = root.totalHeightForWidth(width)
         if chrome_height < 0:
             chrome_height = root.totalSizeHint().height()
+        panel = self.rate_panel
+        panel.set_visible_row_limit(min(
+            panel.preferred_visible_rows, self._available_rate_row_capacity()
+        ))
+        if panel.is_collapsed:
+            rate_height = 0
+        elif len(panel.row_widgets) > panel.max_visible_rows:
+            rows = panel.rows_layout
+            hidden = panel.row_widgets[panel.max_visible_rows:]
+            rate_height -= sum(row.sizeHint().height() + rows.spacing() for row in hidden)
         natural_height = chrome_height + rate_height
         height = natural_height
         if height > height_limit:
@@ -1107,6 +1126,26 @@ class PoetoreModeWindow(QMainWindow):
             y = max(available.top(), min(y, available.bottom() - self.height() + 1))
         if (x, y) != (self.x(), self.y()):
             self.move(x, y)
+
+    def _available_rate_row_capacity(self) -> int:
+        screen = QApplication.screenAt(self.frameGeometry().center())
+        if screen is None:
+            screen = self.screen()
+        if screen is None:
+            return 6
+        available_height = screen.availableGeometry().height()
+        return max(
+            1,
+            min(MAX_RATE_PAIRS, ((available_height - 338) // 48) + 1),
+        )
+
+    def _save_rate_display_mode(self, mode: str) -> None:
+        poetore = self.config.get("poetore")
+        if not isinstance(poetore, dict):
+            poetore = {}
+            self.config["poetore"] = poetore
+        poetore["exchange_rate_display_rows"] = mode
+        ConfigManager.save_config(self.config)
 
     def handle_hotkey(self, command):
         if getattr(self, "_session_closed", False) is True:

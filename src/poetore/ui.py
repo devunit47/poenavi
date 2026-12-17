@@ -2146,6 +2146,9 @@ class PoetoreWindow(QWidget):
             self.trade_currency_combo.addItem(
                 "高貴または神", "exalted_divine"
             )
+            self.trade_currency_combo.addItem(
+                "カオスまたは神", "chaos_divine"
+            )
         else:
             self.trade_currency_combo.addItem("カオスオーブのみ", "chaos")
             self.trade_currency_combo.addItem("神のオーブのみ", "divine")
@@ -4079,26 +4082,43 @@ class PoetoreWindow(QWidget):
         return item.name or item.base_type or "名称不明"
 
     def _update_weapon_dps_summary(self, item):
+        self.weapon_dps_label.setToolTip("")
         if not is_weapon_category(item.category):
             self.weapon_dps_label.clear()
             self.weapon_dps_label.hide()
             return
         pdps = physical_dps_at_20_quality(item) or 0.0
+        chaos_dps = 0.0
         if self.poe_version == POE2:
-            from .poe2.trade import poe2_elemental_dps
+            from .poe2.trade import poe2_chaos_dps, poe2_elemental_dps
 
             edps = poe2_elemental_dps(item) or 0.0
+            chaos_dps = poe2_chaos_dps(item) or 0.0
         else:
             edps = elemental_dps(item) or 0.0
-        if pdps and edps:
+        components = tuple(
+            (label, value)
+            for label, value in (
+                ("pDPS", pdps), ("eDPS", edps), ("混沌DPS", chaos_dps),
+            )
+            if value
+        )
+        if len(components) > 1:
+            breakdown = " / ".join(
+                f"{label} {value:.1f}" for label, value in components
+            )
+            quality_note = "、pDPSは品質20%換算" if pdps and not chaos_dps else ""
+            if pdps and chaos_dps:
+                self.weapon_dps_label.setToolTip("pDPSは品質20%換算")
             self.weapon_dps_label.setText(
-                f"合計DPS：{pdps + edps:.1f}（pDPS {pdps:.1f} / eDPS {edps:.1f}、"
-                "pDPSは品質20%換算）"
+                f"合計DPS：{pdps + edps + chaos_dps:.1f}（{breakdown}{quality_note}）"
             )
         elif pdps:
             self.weapon_dps_label.setText(f"pDPS：{pdps:.1f}（品質20%換算）")
         elif edps:
             self.weapon_dps_label.setText(f"eDPS：{edps:.1f}")
+        elif chaos_dps:
+            self.weapon_dps_label.setText(f"混沌DPS：{chaos_dps:.1f}")
         else:
             self.weapon_dps_label.clear()
             self.weapon_dps_label.hide()
@@ -4339,6 +4359,8 @@ class PoetoreWindow(QWidget):
             return
         if self._listing_detail_interaction_is_protected():
             return
+        if self._keep_normal_search_open_on_focus_loss():
+            return
         old_belongs = self._widget_belongs_to_panel(old)
         new_belongs = self._widget_belongs_to_panel(new)
         if new is None and self._widget_is_panel_popup(old):
@@ -4357,6 +4379,8 @@ class PoetoreWindow(QWidget):
             return
         if self._listing_detail_interaction_is_protected():
             return
+        if self._keep_normal_search_open_on_focus_loss():
+            return
         if not self.isVisible():
             return
         if self._widget_belongs_to_panel(app.focusWidget()):
@@ -4366,6 +4390,15 @@ class PoetoreWindow(QWidget):
         if app.activeWindow() is self:
             return
         self._dismiss_result()
+
+    def _keep_normal_search_open_on_focus_loss(self) -> bool:
+        """Keep interactive results open while controller input returns focus to PoE."""
+        poetore_config = self._app_config.get("poetore", {})
+        return bool(
+            not self._capture_auto_hide
+            and isinstance(poetore_config, dict)
+            and poetore_config.get("keep_normal_search_open_on_focus_loss", False)
+        )
 
     def _widget_belongs_to_panel(self, widget) -> bool:
         """QComboBoxの別ウィンドウPopupも、親コンボ経由でパネル内とみなす。"""
@@ -5548,6 +5581,7 @@ class PoetoreWindow(QWidget):
             and self.isVisible()
             and not getattr(self, "_obs_collapsed", False)
             and not getattr(self, "_obs_transitioning", False)
+            and not self._keep_normal_search_open_on_focus_loss()
         ):
             # Windows上でPoEなど別プロセスをクリックした場合、Qt内の
             # focusChangedが発生しないことがあるため非アクティブ化も拾う。
@@ -8237,7 +8271,7 @@ class PoetoreWindow(QWidget):
             self._search_dirty
             or self.poe_version != POE2
             or result is None
-            or not result.next_result_ids
+            or not result.has_additional_results
         ):
             return
         search_generation = self._search_generation
@@ -8283,6 +8317,11 @@ class PoetoreWindow(QWidget):
             self.price_button.setEnabled(True)
             self._last_trade_url = result.web_url
             self.trade_url_button.setEnabled(bool(result.web_url))
+            self.trade_url_button.setToolTip(
+                "カオス・神は別々の公式検索のため、1つの公式ページでは開けません"
+                if result.combined_currencies
+                else "日本語公式Tradeをブラウザで開く"
+            )
             self._last_price_result = result
             if result.authenticated:
                 self._auth_status_override = None
@@ -8290,7 +8329,7 @@ class PoetoreWindow(QWidget):
         show_additional = (
             not partial
             and self.poe_version == POE2
-            and bool(result.next_result_ids)
+            and result.has_additional_results
         )
         self.additional_results_button.setText(_NEXT_RESULTS_TEXT)
         self.additional_results_button.setEnabled(show_additional)
@@ -8311,9 +8350,16 @@ class PoetoreWindow(QWidget):
             return
         progress_note = "出品情報を取得中…\n" if partial else ""
         fetched_count = result.fetched_count or len(result.listings)
+        comparison_note = (
+            " / カオス換算で価格順"
+            if result.combined_currencies and result.comparison_rate is not None
+            else " / 通貨別の価格順"
+            if result.combined_currencies
+            else ""
+        )
         self._set_price_status(
             f"{progress_note}{result.league}: 候補{result.total}件 / "
-            f"取得{fetched_count}件{cache_note}",
+            f"取得{fetched_count}件{cache_note}{comparison_note}",
             compact=not partial,
         )
         item = getattr(self, "_parsed_item", None)

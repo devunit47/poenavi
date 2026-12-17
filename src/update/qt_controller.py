@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import zipfile
 
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Qt, Signal, Slot
 
@@ -312,8 +313,6 @@ class UpdateController(QObject):
 
         install_dir = Path(sys.executable).resolve().parent
         source = install_dir / "PoENaviUpdater.exe"
-        if not source.is_file():
-            raise RuntimeError("PoENaviUpdater.exe が見つかりません。")
 
         with self._updater_work_dirs_lock:
             updater_work = Path(tempfile.mkdtemp(prefix="PoENavi-Updater-")).resolve()
@@ -322,11 +321,29 @@ class UpdateController(QObject):
         staged_archive = updater_work / "PoENavi.zip"
         try:
             updater_work.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, updater)
             shutil.copy2(ready.archive, staged_archive)
             if not verify_sha256(staged_archive, ready.checksum):
                 raise ValueError("適用する ZIP の SHA-256 が一致しません。")
             validate_update_archive(staged_archive)
+            if source.is_file():
+                shutil.copy2(source, updater)
+            else:
+                with zipfile.ZipFile(staged_archive) as bundle:
+                    members = {
+                        info.filename.replace("\\", "/").rstrip("/"): info
+                        for info in bundle.infolist()
+                    }
+                    member = members.get("PoENavi/PoENaviUpdater.exe") or members.get(
+                        "PoENaviUpdater.exe"
+                    )
+                    if member is None:
+                        raise RuntimeError(
+                            "ダウンロードしたZIPにPoENaviUpdater.exeがありません。"
+                        )
+                    with bundle.open(member) as source_stream, updater.open(
+                        "wb"
+                    ) as updater_stream:
+                        shutil.copyfileobj(source_stream, updater_stream)
             subprocess.Popen(
                 [
                     str(updater),

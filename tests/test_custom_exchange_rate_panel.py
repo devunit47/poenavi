@@ -1,9 +1,10 @@
 import time
 from concurrent.futures import Future
 from copy import deepcopy
+from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QHelpEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QToolTip
@@ -29,6 +30,7 @@ from src.poetore.official_exchange import (
 from src.ui.app_theme import POETORE_THEME
 from src.ui.custom_exchange_rate_panel import (
     RATE_CHECK_INTERVAL_MSEC,
+    SYNC_FAILURE_MESSAGES,
     CustomExchangeRatePanel,
     format_display_rate,
 )
@@ -182,8 +184,36 @@ def test_rate_rows_align_equals_in_shared_columns(qapp, tmp_path):
         panel.close()
 
 
-@pytest.mark.parametrize("count", (0, 1, 9, 10))
-def test_zero_through_ten_rows_have_one_management_entry(
+def test_locked_optional_value_cache_does_not_break_rate_rendering(
+    qapp, tmp_path, capsys,
+):
+    pair = RatePair(DIVINE_ORB_ID, CHAOS_ORB_ID)
+    service = FakeService({
+        (pair.left_item_id, pair.right_item_id): DirectPairPrice(
+            "available", pair.left_item_id, pair.right_item_id, 203.9, 720,
+        ),
+    })
+
+    with (
+        patch(
+            "src.poetore.exchange_rate_cache.os.replace",
+            side_effect=PermissionError(13, "locked", tmp_path / "rates.json"),
+        ),
+        patch("src.poetore.exchange_rate_cache.time.sleep"),
+    ):
+        panel, *_ = make_panel(qapp, tmp_path, pairs=[pair], service=service)
+
+    try:
+        value = panel.findChild(QLabel, "customRateValue0")
+        assert value.text() == "1 ＝ 203.9"
+        assert "レートキャッシュの保存を見送りました" in capsys.readouterr().err
+    finally:
+        panel.stop()
+        panel.close()
+
+
+@pytest.mark.parametrize("count", (0, 1, 6, 7, 10, 19, 20))
+def test_zero_through_twenty_rows_have_one_management_entry(
     qapp, tmp_path, count,
 ):
     ids = list(exchange_catalog_by_id(POE1))
@@ -192,8 +222,8 @@ def test_zero_through_ten_rows_have_one_management_entry(
     try:
         assert len(panel.row_widgets) == count
         actions = [button for button in panel.findChildren(QPushButton) if not button.property("rateDelete")]
-        assert set(actions) == {panel.manage_button, panel.refresh_button}
-        assert len(panel.findChildren(QPushButton)) == count + 2
+        assert set(actions) == {panel.manage_button, panel.refresh_button, panel.collapse_button}
+        assert len(panel.findChildren(QPushButton)) == count + 3
         assert panel.manage_button.isVisible()
         assert panel.manage_button.text() == ""
         assert not panel.manage_button.icon().isNull()
@@ -217,6 +247,55 @@ def test_refresh_button_sits_next_to_manage_button_in_title_row(qapp, tmp_path):
         content = panel.scroll_area.widget().layout()
         assert content.count() == 1
         assert content.itemAt(0).widget() is panel.card
+    finally:
+        panel.stop()
+        panel.close()
+
+
+def test_rate_list_temporarily_collapses_but_management_stays_available(
+    qapp, tmp_path,
+):
+    ids = list(exchange_catalog_by_id(POE1))
+    pairs = [RatePair(ids[index], ids[index + 10]) for index in range(10)]
+    panel, *_ = make_panel(qapp, tmp_path, pairs=pairs)
+    try:
+        assert "10件" in panel.display_mode_label.text()
+        assert panel.collapse_button.text() == "一覧を隠す"
+        assert panel.scroll_area.isVisibleTo(panel)
+        assert panel.card.isVisibleTo(panel)
+
+        panel.collapse_button.click()
+        qapp.processEvents()
+
+        assert panel.collapse_button.text() == "一覧を表示"
+        assert panel.collapse_button.accessibleName() == "交換レート一覧を展開"
+        assert panel.scroll_area.isHidden()
+        assert not panel.card.isVisibleTo(panel)
+        assert panel.manage_button.isVisibleTo(panel)
+
+        panel.collapse_button.click()
+        qapp.processEvents()
+
+        assert panel.collapse_button.text() == "一覧を隠す"
+        assert panel.scroll_area.isVisibleTo(panel)
+        assert panel.card.isVisibleTo(panel)
+    finally:
+        panel.stop()
+        panel.close()
+
+
+def test_one_row_height_does_not_depend_on_unsettled_parent_layout_hint(
+    qapp, tmp_path,
+):
+    panel, *_ = make_panel(qapp, tmp_path)
+    try:
+        with patch.object(panel.rows_layout, "sizeHint", return_value=QSize()):
+            panel.render_rows()
+            qapp.processEvents()
+
+        assert panel.scroll_area.height() >= 88
+        assert panel.row_widgets[0].height() >= 38
+        assert panel.manage_button.isVisible()
     finally:
         panel.stop()
         panel.close()
@@ -460,6 +539,27 @@ def test_pending_new_league_status_explains_automatic_retry(qapp, tmp_path):
         panel.render_rows()
         assert_refresh_status(panel, "このリーグにはまだ取引データがありません。")
         assert panel.check_timer.isActive()
+    finally:
+        panel.stop()
+        panel.close()
+
+
+@pytest.mark.parametrize("reason", tuple(SYNC_FAILURE_MESSAGES))
+def test_failed_sync_shows_safe_specific_reason(qapp, tmp_path, reason):
+    service = FakeService()
+    panel, *_ = make_panel(qapp, tmp_path, service=service)
+    try:
+        panel.refresh()
+        callback = service.queued[-1][2]
+        callback(SyncCheckResult(
+            "failed", POE1, "League", None,
+            error_type="PrivateImplementationError",
+            failure_reason=reason,
+        ))
+        qapp.processEvents()
+        assert SYNC_FAILURE_MESSAGES[reason] in panel.refresh_button.accessibleDescription()
+        assert SYNC_FAILURE_MESSAGES[reason] in panel.refresh_button.toolTip()
+        assert "PrivateImplementationError" not in panel.refresh_button.toolTip()
     finally:
         panel.stop()
         panel.close()

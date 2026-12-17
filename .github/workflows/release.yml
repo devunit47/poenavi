@@ -144,9 +144,26 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: .\scripts\run_tests_by_file.ps1 -Python python
 
+      - name: Prepare approved updater
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP "PoENaviUpdater-approved.exe"
+          .\scripts\prepare_approved_updater.ps1 -OutputPath $path -Python python
+          $manifest = Get-Content .\scripts\approved_updater.json -Raw | ConvertFrom-Json
+          "POENAVI_UPDATER_OVERRIDE=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "POENAVI_UPDATER_OVERRIDE_SHA256=$($manifest.updater_sha256)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build release assets
         shell: pwsh
-        run: .\scripts\build_release.ps1 -Python python
+        run: |
+          $parameters = @{ Python = "python" }
+          if (-not [string]::IsNullOrWhiteSpace($env:POENAVI_UPDATER_OVERRIDE)) {
+            $parameters.UpdaterOverride = $env:POENAVI_UPDATER_OVERRIDE
+            $parameters.UpdaterOverrideSha256 = $env:POENAVI_UPDATER_OVERRIDE_SHA256
+          }
+          .\scripts\build_release.ps1 @parameters
 
       - name: Create GitHub Release
         shell: pwsh

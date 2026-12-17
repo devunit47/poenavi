@@ -17,6 +17,7 @@ from src.poetore.exchange_catalog import exchange_catalog_by_id
 from src.poetore.map_check import set_decision
 from src.ui.dialog_theme import UI_METRICS
 from src.ui.map_check import MapModManagerDialog
+from src.poetore.trade import TradeLeague
 from src.ui.poetore_mode_window import (
     PoetoreModeWindow,
     _expedition_icon,
@@ -1710,6 +1711,133 @@ def test_poetore_mode_renders_default_divine_chaos_pair():
     app.processEvents()
 
 
+def _twenty_rate_pairs():
+    catalog_ids = list(exchange_catalog_by_id(POE1))
+    return [
+        {
+            "left_item_id": catalog_ids[index],
+            "right_item_id": catalog_ids[index + 20],
+        }
+        for index in range(20)
+    ]
+
+
+def test_main_window_saved_six_row_mode_scrolls_and_collapse_is_separate():
+    app = QApplication.instance() or QApplication([])
+    config = {
+        "hotkeys": {},
+        "poetore": {
+            "exchange_rate_display_rows": "6",
+            "exchange_rate_pairs": {POE1: _twenty_rate_pairs(), POE2: []},
+        },
+    }
+    with patch(
+        "src.ui.poetore_mode_window.ConfigManager.load_config",
+        return_value=config,
+    ), patch(
+        "src.ui.poetore_mode_window.GlobalHotkeyService"
+    ), patch.object(PoetoreModeWindow, "refresh_currency_rate"):
+        window = PoetoreModeWindow()
+
+    assert len(window.rate_panel.row_widgets) == 20
+    window.show()
+    app.processEvents()
+    assert window.rate_panel.manage_button.isVisible()
+    assert window.rate_panel.display_mode_combo.currentData() == "6"
+    assert window.rate_panel.collapse_button.text() == "一覧を隠す"
+    expanded_height = window.height()
+    assert window.rate_panel.scroll_area.verticalScrollBar().maximum() > 0
+    window.rate_panel.collapse_button.click()
+    app.processEvents()
+    assert window.rate_panel.collapse_button.text() == "一覧を表示"
+    assert window.rate_panel.display_mode_combo.currentData() == "6"
+    assert window.height() < expanded_height
+    window.close()
+    app.processEvents()
+
+
+@pytest.mark.parametrize(
+    "saved_mode, capacity, selected_mode, visible",
+    [("20", 20, "20", 20), ("20", 10, "20", 10),
+     ("auto", 14, "auto", 14), ("999", 12, "auto", 12)],
+)
+def test_rate_rows_fit_screen_capacity(qapp, qtbot, saved_mode, capacity, selected_mode, visible):
+    config = {
+        "hotkeys": {},
+        "poetore": {
+            "exchange_rate_display_rows": saved_mode,
+            "exchange_rate_pairs": {POE1: _twenty_rate_pairs(), POE2: []},
+        },
+    }
+    with patch(
+        "src.ui.poetore_mode_window.ConfigManager.load_config", return_value=config,
+    ), patch(
+        "src.ui.poetore_mode_window.GlobalHotkeyService"
+    ), patch.object(PoetoreModeWindow, "refresh_currency_rate"), patch.object(
+        PoetoreModeWindow, "_available_rate_row_capacity", return_value=capacity,
+    ):
+        window = PoetoreModeWindow()
+        qtbot.addWidget(window)
+        window.show()
+        qapp.processEvents()
+        screen = Mock()
+        screen.availableGeometry.return_value = QRect(0, 0, 1920, 1600)
+        with patch.object(window._screen_watcher, "screen", screen):
+            window._apply_rate_panel_height(keep_on_screen=True)
+            qapp.processEvents()
+
+        panel = window.rate_panel
+        assert panel.display_mode_combo.currentData() == selected_mode
+        assert panel.max_visible_rows == visible
+        viewport = panel.scroll_area.viewport()
+        assert sum(
+            viewport.rect().contains(row.mapTo(viewport, row.rect().bottomRight()))
+            for row in panel.row_widgets
+        ) == visible
+        assert (panel.scroll_area.verticalScrollBar().maximum() > 0) == (visible < 20)
+
+
+def test_main_window_display_row_selection_saves_and_resizes_immediately():
+    app = QApplication.instance() or QApplication([])
+    config = {
+        "hotkeys": {},
+        "poetore": {
+            "exchange_rate_display_rows": "6",
+            "exchange_rate_pairs": {POE1: _twenty_rate_pairs(), POE2: []},
+        },
+    }
+    with patch(
+        "src.ui.poetore_mode_window.ConfigManager.load_config",
+        return_value=config,
+    ), patch(
+        "src.ui.poetore_mode_window.ConfigManager.save_config"
+    ) as save_config, patch(
+        "src.ui.poetore_mode_window.GlobalHotkeyService"
+    ), patch.object(
+        PoetoreModeWindow, "refresh_currency_rate"
+    ), patch.object(
+        PoetoreModeWindow,
+        "_available_rate_row_capacity",
+        return_value=20,
+        create=True,
+    ):
+        window = PoetoreModeWindow()
+        window.show()
+        app.processEvents()
+        initial_height = window.height()
+        save_config.reset_mock()
+        index = window.rate_panel.display_mode_combo.findData("10")
+        window.rate_panel.display_mode_combo.setCurrentIndex(index)
+        app.processEvents()
+
+        assert config["poetore"]["exchange_rate_display_rows"] == "10"
+        save_config.assert_called_once_with(config)
+        assert window.rate_panel.max_visible_rows == 10
+        assert window.height() > initial_height
+        window.close()
+        app.processEvents()
+
+
 def test_main_window_height_expands_with_saved_rows_without_scroll(qtbot):
     app = QApplication.instance() or QApplication([])
     catalog_ids = list(exchange_catalog_by_id(POE1))
@@ -1819,7 +1947,7 @@ def test_poe2_poetore_mode_renders_default_divine_exalted_pair():
     app.processEvents()
 
 
-def test_poe2_currency_rate_auto_league_does_not_call_trade2_api():
+def test_poe2_currency_rate_auto_league_uses_live_trade2_league():
     app = QApplication.instance() or QApplication([])
     config = {"poe_version": POE2, "hotkeys": {}, "poetore": {"league_poe2": "auto"}}
 
@@ -1831,11 +1959,40 @@ def test_poe2_currency_rate_auto_league_does_not_call_trade2_api():
         "src.ui.poetore_mode_window.is_feature_supported", return_value=True,
     ), patch(
         "src.poetore.poe2.trade.available_pc_leagues",
-        side_effect=AssertionError("Trade2 API must not be used"),
+        return_value=(
+            TradeLeague("Conquerors of Wraeclast"),
+            TradeLeague("HC Conquerors of Wraeclast", True),
+            TradeLeague("Standard"),
+        ),
+    ) as available_leagues:
+        window = PoetoreModeWindow()
+        resolved = window._currency_rate_league()
+
+    assert resolved == "Conquerors of Wraeclast"
+    available_leagues.assert_called_once_with()
+    window.close()
+    app.processEvents()
+
+
+def test_currency_rate_league_failure_identifies_the_failed_stage():
+    app = QApplication.instance() or QApplication([])
+    config = {"poe_version": POE2, "hotkeys": {}}
+
+    with patch(
+        "src.ui.poetore_mode_window.ConfigManager.load_config", return_value=config,
+    ), patch(
+        "src.ui.poetore_mode_window.GlobalHotkeyService"
+    ), patch.object(PoetoreModeWindow, "refresh_currency_rate"), patch(
+        "src.ui.poetore_mode_window.is_feature_supported", return_value=True,
     ):
         window = PoetoreModeWindow()
 
-    assert window._currency_rate_league() == "Forbidden Rites"
+    window._league_request_running = True
+    window._show_rate_error("raw implementation detail")
+
+    assert not window._league_request_running
+    assert "リーグ一覧を取得できません（回線・DNS・VPN設定を確認）" in window.rate_refresh_button.toolTip()
+    assert "raw implementation detail" not in window.rate_refresh_button.toolTip()
     window.close()
     app.processEvents()
 
@@ -1860,8 +2017,7 @@ def test_rate_league_lookup_failure_leaves_toolbar_messages_independent(qapp, qt
         assert button.accessibleDescription() == "リーグ　Standard\n更新を確認中…"
         qtbot.waitUntil(button.isEnabled)
     assert button.accessibleDescription() == (
-        "リーグ　Standard\n取引データを取得できませんでした。\n"
-        "しばらくしてから再度お試しください。"
+        "リーグ　Standard\nリーグ一覧を取得できません（回線・DNS・VPN設定を確認）"
     )
 
     tooltip = button.toolTip()

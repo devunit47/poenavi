@@ -14,7 +14,7 @@ from src.poetore.poe2.trade import (
     _stat_groups_from_filters, available_pc_leagues, build_web_trade_url,
     augment_socket_edit_counts, available_virtual_augments, default_pc_league,
     empty_augment_socket_count,
-    poe2_search_filters, poe2_trade_filters, search_prices,
+    poe2_chaos_dps, poe2_search_filters, poe2_trade_filters, search_prices,
     search_prices_authenticated, trade_stat_value,
     virtual_augment_choice_label, virtual_augment_filters,
 )
@@ -32,6 +32,13 @@ AMBIGUOUS_BASE_FIXTURES = (
 )
 MANA_ON_KILL_JEWEL_FIXTURE = (
     Path(__file__).parent / "fixtures" / "poe2" / "rare_sapphire_mana_on_kill_ja.txt"
+)
+NULL_TRAP_FIXTURE = Path(__file__).parent / "fixtures" / "poe2" / "null_trap_ja.txt"
+LOCAL_CRIT_DAGGER_FIXTURE = (
+    Path(__file__).parent / "fixtures" / "poe2" / "rare_dagger_local_critical_chance_ja.txt"
+)
+GEM_REVIEWED_OVERRIDES = (
+    Path(__file__).parents[1] / "scripts" / "poetore-poe2-gem-reviewed-overrides.json"
 )
 
 
@@ -64,6 +71,37 @@ def test_ee2_range_keeps_charm_slot_count_exact():
     ranged = apply_search_range((row,), 20, item, poe2_rules=True)
 
     assert (ranged[0].min_value, ranged[0].max_value) == (2, None)
+
+
+@pytest.mark.parametrize(
+    ("value", "percent", "expected"),
+    (
+        (3, 10, 3),
+        (10, 10, 10),
+        (3, 50, 3),
+        (2, 50, 2),
+    ),
+)
+def test_ee2_range_keeps_discrete_skill_levels_exact(
+    value, percent, expected,
+):
+    item = ParsedItem("Amulets", "rare", "", "Test Amulet", "amulet")
+    row = _range_row(
+        stat_id="explicit.stat_2162097452",
+        ref="# to Level of all Minion Skills",
+        value=value,
+        roll_min=1,
+        roll_max=3,
+        tier=1,
+    )
+
+    ranged = apply_search_range((row,), percent, item, poe2_rules=True)
+
+    assert (ranged[0].min_value, ranged[0].max_value) == (expected, None)
+    assert _stat_groups_from_filters(ranged)[0]["filters"] == [{
+        "id": "explicit.stat_2162097452",
+        "value": {"min": expected},
+    }]
 
 
 def test_ee2_range_keeps_actual_mageblood_charm_slots_exact():
@@ -1033,6 +1071,112 @@ def test_authenticated_price_search_uses_read_only_browser_bridge():
     assert result.listings[0].account == "seller"
 
 
+def test_chaos_divine_search_runs_two_queries_and_merges_by_exchange_rate(
+    monkeypatch,
+):
+    item = parse_item_text(_unique_fixture()["text"])
+    calls = []
+
+    def fake_single(_item, league, **options):
+        currency = options["trade_currency"]
+        calls.append(currency)
+        if currency == "chaos":
+            amounts = (20, 40, 60, 80, 100, 120)
+        else:
+            amounts = (0.1, 0.3, 0.5, 0.7, 0.9, 1.1)
+        return poe2_trade.PriceResult(
+            league, f"{currency}-query", 30,
+            tuple(
+                poe2_trade.PriceListing(amount, currency, f"{currency}-{index}")
+                for index, amount in enumerate(amounts)
+            ),
+            web_url=f"https://example.test/{currency}",
+            next_result_ids=tuple(f"{currency}-next-{index}" for index in range(4)),
+            fetched_count=6,
+        )
+
+    monkeypatch.setattr(poe2_trade, "_search_prices_single", fake_single)
+
+    result = search_prices(
+        item, "Standard", trade_currency="chaos_divine",
+        comparison_rate_resolver=lambda _league: 100,
+    )
+
+    assert calls == ["chaos", "divine"]
+    assert result.total == 60
+    assert result.query_id == "chaos-query+divine-query"
+    assert result.web_url == ""
+    assert result.combined_currencies == ("chaos", "divine")
+    assert result.comparison_rate == 100
+    assert [row.currency for row in result.listings[:4]] == [
+        "divine", "chaos", "divine", "chaos",
+    ]
+    assert len(result.listings) == 10
+    assert len(result.component_results) == 2
+    assert result.has_additional_results is True
+
+    def fake_cached_request(url, **_kwargs):
+        currency = "chaos" if "chaos-query" in url else "divine"
+        amounts = (
+            (140, 160, 180, 200)
+            if currency == "chaos"
+            else (1.3, 1.5, 1.7, 1.9)
+        )
+        return {
+            "result": [{
+                "listing": {
+                    "account": {"name": f"{currency}-next-{index}"},
+                    "price": {"amount": amount, "currency": currency},
+                },
+                "item": {"baseType": "Focus"},
+            } for index, amount in enumerate(amounts)]
+        }, {}, False
+
+    monkeypatch.setattr(poe2_trade, "_cached_request_json", fake_cached_request)
+
+    expanded = fetch_additional_prices(result)
+
+    assert len(expanded.listings) == 20
+    assert expanded.component_results == ()
+    assert expanded.has_additional_results is False
+    assert expanded.fetched_count == 20
+
+
+def test_authenticated_chaos_divine_search_uses_two_browser_queries():
+    item = parse_item_text(_unique_fixture()["text"])
+    calls = []
+
+    def fake_browser_request(operation, **values):
+        currency = values["payload"]["query"]["filters"]["trade_filters"][
+            "filters"
+        ]["price"]["option"]
+        calls.append((operation, currency))
+        return {
+            "status": "success",
+            "queryId": f"{currency}-query",
+            "total": 1,
+            "resultIds": [f"{currency}-listing"],
+            "rows": [{
+                "listing": {
+                    "account": {"name": currency},
+                    "price": {"amount": 1, "currency": currency},
+                },
+                "item": {"baseType": "Focus"},
+            }],
+        }
+
+    result = search_prices_authenticated(
+        item, "Standard", browser_request=fake_browser_request,
+        trade_currency="chaos_divine",
+        comparison_rate_resolver=lambda _league: 100,
+    )
+
+    assert calls == [("search", "chaos"), ("search", "divine")]
+    assert result.authenticated is True
+    assert result.total == 2
+    assert {row.currency for row in result.listings} == {"chaos", "divine"}
+
+
 def test_authenticated_price_search_fetches_next_page_through_browser(monkeypatch):
     initial = poe2_trade.PriceResult(
         "Standard", "authenticated-query", 12,
@@ -1650,6 +1794,7 @@ def test_reported_rare_spear_sends_flat_damage_average_and_optional_quality():
             "火ダメージ": "19-29 (fire)",
             "冷気ダメージ": "10-20 (cold)",
             "雷ダメージ": "1-9 (lightning)",
+            "混沌ダメージ": "7-11 (chaos)",
             "秒間アタック回数": "1.60",
         },
         {
@@ -1657,11 +1802,12 @@ def test_reported_rare_spear_sends_flat_damage_average_and_optional_quality():
             "Fire Damage": "19-29 (fire)",
             "Cold Damage": "10-20 (cold)",
             "Lightning Damage": "1-9 (lightning)",
+            "Chaos Damage": "7-11 (chaos)",
             "Attacks per Second": "1.60",
         },
     ),
 )
-def test_poe2_individual_elemental_damage_properties_build_edps_and_total_dps(
+def test_poe2_individual_damage_properties_include_chaos_in_total_dps(
     properties,
 ):
     item = ParsedItem(
@@ -1672,16 +1818,55 @@ def test_poe2_individual_elemental_damage_properties_build_edps_and_total_dps(
     rows = {row.stat_id: row for row in poe2_trade_filters(item)}
     assert rows["property.physical_dps"].read_value == pytest.approx(78.72)
     assert rows["property.elemental_dps"].read_value == pytest.approx(70.4)
-    assert rows["property.total_dps"].read_value == pytest.approx(149.12)
+    assert poe2_chaos_dps(item) == pytest.approx(14.4)
+    assert rows["property.total_dps"].read_value == pytest.approx(163.52)
     assert rows["property.total_dps"].enabled is True
     assert rows["property.physical_dps"].enabled is False
     assert rows["property.elemental_dps"].enabled is True
 
     payload = build_search_query(item, stat_filters=tuple(rows.values()))
     equipment = payload["query"]["filters"]["equipment_filters"]["filters"]
-    assert equipment["dps"]["min"] == pytest.approx(149.12)
+    assert equipment["dps"]["min"] == pytest.approx(163.52)
     assert "pdps" not in equipment
     assert equipment["edps"]["min"] == pytest.approx(70.4)
+
+
+def test_poe2_chaos_only_weapon_uses_searchable_total_dps():
+    item = ParsedItem(
+        item_class="Daggers", rarity="rare", name="Test Dagger",
+        base_type="Ritual Dagger", category="dagger",
+        properties={
+            "混沌ダメージ": "7-11 (chaos)",
+            "秒間アタック回数": "1.60",
+        },
+    )
+
+    rows = {row.stat_id: row for row in poe2_trade_filters(item)}
+    assert rows["property.total_dps"].read_value == pytest.approx(14.4)
+    assert rows["property.total_dps"].enabled is True
+    assert "property.elemental_dps" not in rows
+
+    payload = build_search_query(item, stat_filters=tuple(rows.values()))
+    equipment = payload["query"]["filters"]["equipment_filters"]["filters"]
+    assert equipment["dps"]["min"] == pytest.approx(14.4)
+    assert "edps" not in equipment
+
+
+def test_poe2_chaos_damage_counts_when_deciding_if_pdps_is_dominant():
+    item = ParsedItem(
+        item_class="Spears", rarity="rare", name="Test Spear",
+        base_type="Seaglass Spear", category="spear",
+        properties={
+            "物理ダメージ": "10-20",
+            "混沌ダメージ": "100-200 (chaos)",
+            "秒間アタック回数": "1.00",
+        },
+    )
+
+    rows = {row.stat_id: row for row in poe2_trade_filters(item)}
+    assert rows["property.total_dps"].read_value == pytest.approx(168.0)
+    assert rows["property.physical_dps"].enabled is False
+    assert rows["property.physical_dps"].hidden_reason
 
 
 def test_poe2_single_elemental_damage_property_enables_edps_filter():
@@ -1948,6 +2133,23 @@ def test_poe2_physical_dps_default_matches_ee2_weapon_categories(category, enabl
     assert row.enabled is enabled
 
 
+def test_trap_weapon_query_uses_official_category_and_default_physical_dps():
+    text = (
+        Path(__file__).parent / "fixtures" / "poe2" / "rare_clockwork_trap_ja.txt"
+    ).read_text(encoding="utf-8")
+    item = parse_item_text(text)
+    rows = poe2_trade_filters(item)
+    by_id = {row.stat_id: row for row in rows}
+    query = build_search_query(item, stat_filters=rows)["query"]
+
+    assert query["type"] == "Clockwork Trap"
+    assert query["filters"]["type_filters"]["filters"]["category"] == {
+        "option": "weapon.trap",
+    }
+    assert by_id["property.physical_dps"].enabled
+    assert by_id["implicit.stat_4001105802"].read_value == 1
+
+
 @pytest.mark.parametrize(
     ("ref", "tier", "enabled"),
     [
@@ -2190,13 +2392,23 @@ def test_v0162_jiquani_soul_core_is_available_and_sends_reviewed_rune_stat():
     assert rows[0].stat_id == "rune.stat_1992191903"
     assert rows[0].min_value == 1.0
 
-    unavailable = {
-        "Jiquani's Soul Core of Radiance",
-        "Jiquani's Soul Core of Snares",
+    expected_new = {
+        "Jiquani's Soul Core of Radiance": (
+            "ジクアニの光輝のソウルコア", "rune.stat_776287420",
+        ),
+        "Jiquani's Soul Core of Snares": (
+            "ジクアニの罠のソウルコア", "rune.stat_1078570138",
+        ),
     }
-    assert unavailable.isdisjoint(
-        row["ref_name"] for row in available_virtual_augments(item)
-    )
+    available = {
+        row["ref_name"]: row for row in available_virtual_augments(item)
+    }
+    for ref_name, (japanese, stat_id) in expected_new.items():
+        assert available[ref_name]["names"]["ja"] == japanese
+        rows = virtual_augment_filters(item, ref_name)
+        assert len(rows) == 1
+        assert rows[0].stat_id == stat_id
+        assert rows[0].min_value == 1.0
 
 
 def test_reviewed_legacy_caps_label_and_trade_value_at_one_item():
@@ -2393,6 +2605,22 @@ def test_phase45_waystone_properties_use_official_map_and_misc_filters():
     }
 
 
+def test_unidentified_tier_item_sends_identified_false_and_exact_tier():
+    item = parse_item_text("""アイテムクラス: 弓
+レアリティ: マジック
+ウォーボウ
+--------
+アイテムレベル: 81
+--------
+未鑑定 (ティア2)""")
+
+    payload = build_search_query(item, stat_filters=poe2_trade_filters(item))
+    misc = payload["query"]["filters"]["misc_filters"]["filters"]
+
+    assert misc["identified"] == {"option": "false"}
+    assert misc["unidentified_tier"] == {"min": 2.0, "max": 2.0}
+
+
 def test_reported_magic_waystone_uses_tier_packsize_bonus_and_three_mods():
     item = _phase45_item("magic_waystone_ja.txt")
     modifier_rows = tuple(
@@ -2531,6 +2759,42 @@ def test_phase45_gem_socket_uses_official_misc_filter():
     assert payload["query"]["filters"]["misc_filters"]["filters"]["gem_sockets"] == {
         "min": 2.0
     }
+
+
+def test_null_trap_reaches_official_active_gem_trade_payload():
+    item = parse_item_text(NULL_TRAP_FIXTURE.read_text(encoding="utf-8"))
+    payload = build_search_query(item)
+
+    assert payload["query"]["type"] == "Null Trap"
+    assert payload["query"]["filters"]["type_filters"]["filters"]["category"] == {
+        "option": "gem.activegem"
+    }
+
+
+def test_all_reviewed_new_gems_resolve_to_their_official_trade_category():
+    reviewed = json.loads(GEM_REVIEWED_OVERRIDES.read_text(encoding="utf-8"))
+    trade_category = {
+        "Active Skill Gem": ("active_gem", "gem.activegem"),
+        "Support Skill Gem": ("support_gem", "gem.supportgem"),
+    }
+
+    for row in reviewed["identity_entries"]:
+        item = parse_item_text(
+            "アイテムクラス: スキルジェム\n"
+            "レアリティ: ジェム\n"
+            f"{row['names']['ja']}\n"
+            "--------\n"
+            "レベル: 1\n"
+        )
+        expected_item_category, expected_trade_category = trade_category[row["category"]]
+        payload = build_search_query(item)
+
+        assert item.base_type == row["ref_name"]
+        assert item.category == expected_item_category
+        assert payload["query"]["type"] == row["ref_name"]
+        assert payload["query"]["filters"]["type_filters"]["filters"][
+            "category"
+        ] == {"option": expected_trade_category}
 
 
 def test_poe2_gem_socket_property_counts_g_markers_like_ee2():
@@ -2872,3 +3136,55 @@ def test_adopted_poe2_unique_augment_exceptions_remain_visible(name):
     )
     row = next(row for row in poe2_trade_filters(item) if row.stat_id == "rune.test")
     assert row.hidden_reason == ""
+
+
+def test_weapon_local_critical_chance_uses_the_trade_stat_that_matches_daggers():
+    item = parse_item_text(LOCAL_CRIT_DAGGER_FIXTURE.read_text(encoding="utf-8"))
+    modifier = next(
+        row for row in item.modifiers
+        if "クリティカルヒット率が" in row.text
+    )
+
+    assert modifier.stat_id == "explicit.stat_2375316951"
+    assert modifier.values == (52.0,)
+    assert (modifier.roll_min, modifier.roll_max) == (47.0, 56.0)
+
+    filters = poe2_trade_filters(item)
+    enabled = tuple(
+        replace(row, enabled=True)
+        if row.stat_id == "explicit.stat_2375316951" else row
+        for row in filters
+    )
+    query = build_search_query(item, stat_filters=enabled)["query"]
+    stat_filters = query["stats"][0]["filters"]
+
+    assert stat_filters == [{
+        "id": "explicit.stat_2375316951", "value": {"min": 52.0},
+    }]
+
+
+@pytest.mark.parametrize(
+    ("heading", "kind"),
+    [
+        ("{ サフィックスモッド }", "explicit"),
+        ("{ フラクチャー サフィックスモッド }", "fractured"),
+        ("{ クラフト サフィックスモッド }", "crafted"),
+        ("{ 冒涜 サフィックスモッド }", "desecrated"),
+    ],
+)
+def test_all_weapon_local_critical_chance_provenances_keep_the_local_stat(
+    heading, kind,
+):
+    item = parse_item_text(f"""アイテムクラス: 短剣
+レアリティ: レア
+テスト
+呪詛の刃
+--------
+アイテムレベル: 81
+--------
+{heading}
+クリティカルヒット率が52(47-56)%増加する""")
+
+    assert [(row.kind, row.stat_id) for row in item.modifiers] == [
+        (kind, f"{kind}.stat_2375316951"),
+    ]

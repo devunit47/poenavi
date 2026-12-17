@@ -339,6 +339,52 @@ def test_fork_refuses_to_launch_updater(release_download, monkeypatch):
     controller.discard_download()
 
 
+def test_launch_updater_recovers_missing_installed_updater_from_archive(
+    tmp_path,
+    monkeypatch,
+):
+    install = tmp_path / "PoENavi"
+    install.mkdir()
+    (install / "PoENavi.exe").write_text("app", encoding="utf-8")
+    download_dir = tmp_path / "download"
+    download_dir.mkdir()
+    archive = download_dir / "PoENavi.zip"
+    with ZipFile(archive, "w") as bundle:
+        bundle.writestr("PoENavi/PoENavi.exe", "new app")
+        bundle.writestr("PoENavi/PoENaviUpdater.exe", "new updater")
+    updater_work = tmp_path / "updater-work"
+    launched = []
+    controller = UpdateController()
+    from hashlib import sha256
+    from src.update.qt_controller import _VerifiedDownload
+
+    monkeypatch.setattr("src.version.IS_FORK", False)
+    controller._work_dir = download_dir
+    controller._ready_download = _VerifiedDownload(
+        archive, Mock(), sha256(archive.read_bytes()).hexdigest()
+    )
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "executable", str(install / "PoENavi.exe"))
+    monkeypatch.setattr(
+        "src.update.qt_controller.tempfile.mkdtemp",
+        lambda prefix: str(updater_work),
+    )
+    monkeypatch.setattr(
+        "src.update.qt_controller.subprocess.Popen",
+        lambda args, cwd: launched.append((args, cwd)),
+    )
+
+    controller.launch_updater(archive)
+
+    assert (updater_work / "PoENaviUpdater.exe").read_text(encoding="utf-8") == (
+        "new updater"
+    )
+    args, _cwd = launched[0]
+    assert args[0] == str(updater_work / "PoENaviUpdater.exe")
+    assert args[args.index("--install-dir") + 1] == str(install)
+
+
 def test_cleanup_stale_update_directories(tmp_path, monkeypatch):
     stale = tmp_path / "PoENavi-Updater-old"
     stale.mkdir()
